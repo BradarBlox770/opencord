@@ -747,11 +747,32 @@ return static function (router $router): void {
         }
         $body = response::body();
         $content = (string)($body['content'] ?? '');
-        if ((trim($content) === '' && empty($body['embeds']) && empty($body['components']) && empty($body['poll'])) || mb_strlen($content) > 2000) {
+        if ((trim($content) === '' && empty($body['embeds']) && empty($body['components']) && empty($body['poll']) && empty($body['attachments'])) || mb_strlen($content) > 2000) {
             response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
         }
 
         global $db;
+        $attachmentUploads = [];
+        if (isset($body['attachments'])) {
+            if (!is_array($body['attachments']) || count($body['attachments']) > 10) {
+                response::json(['message' => 'Invalid attachments', 'code' => 50035], 400);
+            }
+            foreach ($body['attachments'] as $attachment) {
+                if (!is_array($attachment) || empty($attachment['uploaded_filename'])) {
+                    response::json(['message' => 'Attachment upload has not completed', 'code' => 50035], 400);
+                }
+                $pending = $db->table('pending_uploads')
+                    ->where('object_key', (string)$attachment['uploaded_filename'])
+                    ->where('user_id', $user->id)
+                    ->where('channel_id', $channel->id)
+                    ->where('expires_at', '>', date('Y-m-d H:i:s'))
+                    ->first();
+                if (!$pending || (string)$pending->client_id !== (string)($attachment['id'] ?? '')) {
+                    response::json(['message' => 'Attachment upload is invalid or expired', 'code' => 50035], 400);
+                }
+                $attachmentUploads[] = ['pending' => $pending, 'description' => isset($attachment['description']) ? mb_substr((string)$attachment['description'], 0, 1024) : null];
+            }
+        }
         $messageId = $db->table('messages')->insert([
             'channel_id' => $channel->id,
             'guild_id' => $channel->guild_id,
@@ -769,6 +790,20 @@ return static function (router $router): void {
         $message = $messageId ? $db->table('messages')->where('id', $messageId)->first() : null;
         if (!$message) {
             response::json(['message' => 'Message creation failed', 'code' => 0], 500);
+        }
+
+        foreach ($attachmentUploads as $upload) {
+            $pending = $upload['pending'];
+            $db->table('message_attachments')->insert([
+                'message_id' => $message->id,
+                'filename' => (string)$pending->filename,
+                'description' => $upload['description'],
+                'content_type' => (string)$pending->content_type,
+                'size' => (int)$pending->file_size,
+                'url' => (string)$pending->public_url,
+                'proxy_url' => (string)$pending->public_url,
+            ]);
+            $db->table('pending_uploads')->where('id', $pending->id)->delete();
         }
 
         $db->table('channels')->where('id', $channel->id)->update(['last_message_id' => $message->id]);
