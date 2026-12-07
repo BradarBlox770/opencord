@@ -1,0 +1,1 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[359032],{714987(a){a.exports=JSON.parse('{"3cMIa+":["Relatar um problema"],"lcY3Sv":["Obrigado pelo feedback!"]}')}}]);

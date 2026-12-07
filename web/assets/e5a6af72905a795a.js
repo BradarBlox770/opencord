@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[832452],{525743(e,p,s){s.r(p);let l=JSON.parse('{"kAnw7l":[[1,"legalese"]," ",[8,"$link",["Terms apply"],[[1,"termsUrl"]]],"."],"BpyNeM":[[8,"$link",["Terms apply"],[[1,"termsUrl"]]],"."]}');s.d(p,{},{default:l})}}]);
+//# sourceMappingURL=e5a6af72905a795a.js.map

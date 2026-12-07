@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[639564],{449223(e,i,p){p.r(i);let t=JSON.parse('{"PhnOeM":["Check For Updates..."],"mpd5Bv":["Hi! Discord will run in the background to keep you in touch with your friends. You can right-click here to quit."],"zjuWNH":["Open ",[1,"appName"]],"VuK9sC":["Quit ",[1,"appName"]],"JO5lXN":["Open Voice && Video Settings"]}');p.d(i,{},{default:t})}}]);
+//# sourceMappingURL=553d09ed57cbe0ef.js.map

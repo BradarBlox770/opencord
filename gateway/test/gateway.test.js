@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createInflate } from 'node:zlib';
+import { OpenCordGateway } from '../src/gateway.js';
+
+const user = {
+  id: '100', username: 'tester', global_name: 'Tester', discriminator: '0',
+  avatar: null, bot: false, system: false, mfa_enabled: false,
+  verified: true, email: 'tester@example.invalid', flags: 0, public_flags: 0,
+};
+const guild = {
+  id: '200', name: 'Test Guild', owner_id: '100', owner: true, permissions: '8',
+  features: [], approximate_member_count: 1, approximate_presence_count: 0,
+  roles: [], emojis: [], stickers: [], channels: [], threads: [], members: [],
+  presences: [], voice_states: [], data_mode: 'full',
+};
+
+class FakeSocket extends EventEmitter {
+  readyState = 1;
+  sent = [];
+  send(data, options = {}) {
+    this.sent.push({ data: Buffer.from(data), binary: Boolean(options.binary) });
+    this.emit('sent');
+  }
+  receive(packet) {
+    this.emit('message', Buffer.from(JSON.stringify(packet)), false);
+  }
+  close(code = 1000, reason = 'closed') {
+    if (this.readyState !== 1) return;
+    this.readyState = 3;
+    this.emit('close', code, Buffer.from(reason));
+  }
+}
+
+class MemoryRepository {
+  constructor() { this.messages = []; }
+  async authenticateToken(token) { return token === 'test-token' ? user : null; }
+  async getReadyData() {
+    return { user, guilds: [guild], privateChannels: [], relationships: [], userSettings: {} };
+  }
+  async getGuildMembers() { return [{ user, roles: ['200'], nick: null }]; }
+  async isGuildMember(userId, guildId) { return userId === '100' && guildId === '200'; }
+  async getChannelAudience() { return ['100']; }
+  async getPresenceAudience() { return ['100']; }
+  async getMessageSnapshot() { return [...this.messages]; }
+}
+
+const settings = {
+  gatewayVersion: 9,
+  heartbeatInterval: 6000,
+  heartbeatTimeoutMultiplier: 3,
+  sessionTtlMs: 60000,
+  sessionHistoryLimit: 100,
+  messagePollIntervalMs: 30000,
+  messageSnapshotLimit: 100,
+};
+
+async function createFixture() {
+  const repository = new MemoryRepository();
+  const gateway = new OpenCordGateway({ repository, settings });
+  await gateway.start();
+  return { repository, gateway, connect(compression = null) {
+    const socket = new FakeSocket();
+    gateway.attachSocket(socket, {
+      headers: { host: 'localhost:3001', 'x-forwarded-proto': 'http' },
+      socket: { encrypted: false },
+    }, compression);
+    return socket;
+  }, close() { gateway.stop(); } };
+}
+
+function parseFrame(frame) {
+  return JSON.parse(frame.data.toString('utf8'));
+}
+
+async function waitForPacket(socket, predicate, timeoutMs = 3000) {
+  const find = () => socket.sent.map(parseFrame).find(predicate);
+  const existing = find();
+  if (existing) return existing;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off('sent', check);
+      reject(new Error('Timed out waiting for gateway packet'));
+    }, timeoutMs);
+    const check = () => {
+      const packet = find();
+      if (!packet) return;
+      clearTimeout(timer);
+      socket.off('sent', check);
+      resolve(packet);
+    };
+    socket.on('sent', check);
+  });
+}
+
+function compressedFrameReader(socket) {
+  const inflater = createInflate();
+  let text = '';
+  const packets = [];
+  const waiters = [];
+  inflater.on('data', (chunk) => {
+    text += chunk.toString('utf8');
+    try {
+      const packet = JSON.parse(text);
+      text = '';
+      packets.push(packet);
+      for (let index = waiters.length - 1; index >= 0; index -= 1) {
+        if (waiters[index].predicate(packet)) {
+          const [{ resolve, timer }] = waiters.splice(index, 1);
+          clearTimeout(timer);
+          resolve(packet);
+        }
+      }
+    } catch {
+      // Another DEFLATE output chunk may complete this JSON document.
+    }
+  });
+  socket.on('sent', () => {
+    const frame = socket.sent.at(-1);
+    if (frame?.binary) inflater.write(frame.data);
+  });
+  return {
+    next(predicate, timeoutMs = 3000) {
+      const index = packets.findIndex(predicate);
+      if (index >= 0) return Promise.resolve(packets.splice(index, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const i = waiters.findIndex((item) => item.resolve === resolve);
+          if (i >= 0) waiters.splice(i, 1);
+          reject(new Error('Timed out waiting for compressed gateway packet'));
+        }, timeoutMs);
+        waiters.push({ predicate, resolve, reject, timer });
+      });
+    },
+  };
+}
+
+test('JSON Gateway sends HELLO, READY, GUILD_CREATE, and heartbeat ACK', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+
+  const hello = await waitForPacket(socket, (packet) => packet.op === 10);
+  assert.equal(hello.d.heartbeat_interval, 6000);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: { status: 'online' } } });
+
+  const ready = await waitForPacket(socket, (packet) => packet.t === 'READY');
+  assert.equal(ready.d.user.id, '100');
+  assert.equal(ready.d.guilds[0].unavailable, true);
+  const create = await waitForPacket(socket, (packet) => packet.t === 'GUILD_CREATE');
+  assert.equal(create.d.id, '200');
+  const supplemental = await waitForPacket(socket, (packet) => packet.t === 'READY_SUPPLEMENTAL');
+  assert.deepEqual(supplemental.d.guilds, []);
+
+  socket.receive({ op: 40, d: { seq: ready.s, qos: { active: true } } });
+  const ack = await waitForPacket(socket, (packet) => packet.op === 11);
+  assert.equal(ack.d, null);
+});
+
+test('Gateway supports the browser client zlib-stream transport', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect('zlib-stream');
+  const reader = compressedFrameReader(socket);
+  const hello = await reader.next((packet) => packet.op === 10);
+  assert.equal(hello.d.heartbeat_interval, 6000);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  const ready = await reader.next((packet) => packet.t === 'READY');
+  assert.equal(ready.d.user.id, '100');
+  const guildCreate = await reader.next((packet) => packet.t === 'GUILD_CREATE');
+  assert.equal(guildCreate.d.id, '200');
+});
+
+test('Gateway resumes a recent session and replays dispatches after seq_ack', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const first = fixture.connect();
+  await waitForPacket(first, (packet) => packet.op === 10);
+  first.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  const ready = await waitForPacket(first, (packet) => packet.t === 'READY');
+  const sessionId = ready.d.session_id;
+  const create = await waitForPacket(first, (packet) => packet.t === 'GUILD_CREATE');
+  first.close(1001, 'test disconnect');
+
+  const second = fixture.connect();
+  await waitForPacket(second, (packet) => packet.op === 10);
+  second.receive({ op: 6, d: { token: 'test-token', session_id: sessionId, seq: ready.s } });
+  const replayedCreate = await waitForPacket(second, (packet) => packet.t === 'GUILD_CREATE');
+  assert.equal(replayedCreate.s, create.s);
+  await waitForPacket(second, (packet) => packet.t === 'RESUMED');
+});
+
+test('REST-backed message rows become MESSAGE_CREATE dispatches', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY_SUPPLEMENTAL');
+
+  fixture.repository.messages.push({
+    id: '501', channel_id: '300', guild_id: '200', author_id: '100',
+    content: 'hello realtime', pinned: false,
+    created_at: new Date('2026-12-07T12:00:00.000Z'), edited_at: null,
+    author_username: 'tester', author_global_name: 'Tester', author_avatar: null,
+    author_flags: 0, author_public_flags: 0,
+  });
+  await fixture.gateway.pollMessages();
+  const message = await waitForPacket(socket, (packet) => packet.t === 'MESSAGE_CREATE');
+  assert.equal(message.d.content, 'hello realtime');
+  assert.equal(message.d.channel_id, '300');
+});

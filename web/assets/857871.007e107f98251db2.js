@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[857871],{935250(r){r.exports={Iu:"partnerBranding_ZlGN8U",_Y:"partnerBrandingGameTile_ZlGN8U",lW:"partnerBrandingLogotype_ZlGN8U",TO:"partnerBrandingLogotypeWithCosponsor_ZlGN8U",ub:"cosponsorBrandSeparatorWrapper_ZlGN8U",JB:"cosponsorBrandSeparator_ZlGN8U"}}}]);
+//# sourceMappingURL=857871.007e107f98251db2.js.map

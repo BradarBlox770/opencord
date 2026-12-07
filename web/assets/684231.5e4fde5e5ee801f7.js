@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[684231],{813754(s){s.exports={i:"descriptionText_414Hsw",x:"truncate_414Hsw"}}}]);
+//# sourceMappingURL=684231.5e4fde5e5ee801f7.js.map

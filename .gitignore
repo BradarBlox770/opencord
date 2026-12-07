@@ -1,0 +1,4 @@
+web/.env
+!web/.env.example
+web/storage/*
+!web/storage/.gitkeep

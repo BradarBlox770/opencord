@@ -1,0 +1,27 @@
+USE opencord;
+
+CREATE TABLE IF NOT EXISTS channel_recipients (
+  channel_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  hidden TINYINT(1) NOT NULL DEFAULT 0,
+  joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (channel_id, user_id),
+  KEY idx_channel_recipients_user (user_id, channel_id)
+) ENGINE=InnoDB;
+
+ALTER TABLE channel_recipients ADD COLUMN IF NOT EXISTS hidden TINYINT(1) NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS user_settings (
+  user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  settings_json LONGTEXT NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS relationships (
+  user_id BIGINT UNSIGNED NOT NULL,
+  target_id BIGINT UNSIGNED NOT NULL,
+  type TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, target_id),
+  KEY idx_relationship_target (target_id, user_id)
+) ENGINE=InnoDB;

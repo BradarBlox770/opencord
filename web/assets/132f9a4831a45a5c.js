@@ -1,0 +1,1 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[543811],{27406(s){s.exports=JSON.parse('{"jBvMiO":["Permiss\xe3o especial de vers\xe3o ativa"],"d11XdP":["Permiss\xe3o especial de vers\xe3o:"]}')}}]);

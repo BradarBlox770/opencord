@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[203171],{197358(s,a,e){e.r(a);let i=JSON.parse('{"zi2Lmo":["Black Friday: spend Orbs on in-game items & earn Orbs on purchases!"],"gt4IWi":["Black Friday: earn Orbs back & spend them on in-game items with Nitro!"]}');e.d(a,{},{default:i})}}]);
+//# sourceMappingURL=04ca581a219e371d.js.map

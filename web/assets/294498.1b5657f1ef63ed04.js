@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[294498],{68281(t){t.exports={wx:"header_8bJOD9",Sy:"horizontalAuthBox_8bJOD9",Qt:"needAccount_8bJOD9",Z8:"smallRegisterLink_8bJOD9",Eh:"mainLoginContainer_8bJOD9",Td:"mobilePasskeyButton_8bJOD9",AX:"goBackButton_8bJOD9",M0:"authBoxWithMobileWebHandoff_8bJOD9"}}}]);
+//# sourceMappingURL=294498.1b5657f1ef63ed04.js.map

@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[945756],{975639(e){e.exports={gJ:"errorMessage_GO3mMW",lR:"createAccountTemplateHeader_GO3mMW",y0:"authBlock_GO3mMW",Sy:"horizontalAuthBox_GO3mMW",Uu:"flex_GO3mMW",yF:"divider_GO3mMW",AX:"goBackButton_GO3mMW",vU:"messageNegative_GO3mMW",vq:"messagePositive_GO3mMW",DC:"inviteBirthdayInput_GO3mMW",IQ:"consentBox_GO3mMW",E2:"consentSubText_GO3mMW",UJ:"birthdayInput_GO3mMW"}}}]);
+//# sourceMappingURL=945756.521b92b56b9c7e70.js.map

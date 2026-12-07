@@ -1,0 +1,1 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[850329],{812480(e){e.exports=JSON.parse('{"kAnw7l":[[1,"legalese"]," ",[8,"$link",["Sujeito a termos e condi\xe7\xf5es"],[[1,"termsUrl"]]],"."],"BpyNeM":[[8,"$link",["Sujeito a termos e condi\xe7\xf5es"],[[1,"termsUrl"]]],"."]}')}}]);
