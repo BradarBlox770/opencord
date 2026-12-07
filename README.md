@@ -1,20 +1,31 @@
 # OpenCord
 
-OpenCord is a Discord-compatible private-host project built around the supplied Discord Web client snapshot. The web client remains the original client; OpenCord provides the PHP/MariaDB HTTP API and a separate Node.js WebSocket Gateway.
+OpenCord is a Discord-compatible private-host project built around the supplied Discord Web client snapshot. The original web client is retained; OpenCord provides the PHP/MariaDB HTTP API and a separate Node.js WebSocket Gateway.
 
 ## Project layout
 
-- `web/`: PHP 8.2 backend, original web client, API routes, migrations, and local media storage.
-- `gateway/`: Node.js Gateway service for sessions, presence, guild/member bootstrap, resume, presence/activity propagation, friend-presence catch-up, multi-device presence, guild membership synchronization, and real-time message dispatches.
+- `web/`: PHP 8.2 backend, original web client, API routes, database migrations, and media storage.
+- `gateway/`: Node.js Gateway service for sessions, presence, guild/member bootstrap, resume, activity propagation, friend-presence catch-up, multi-device presence, guild membership synchronization, and real-time message dispatches.
+- `docs/API-COVERAGE.md`: route inventory, client-bundle observations, implemented compatibility contracts, and known gaps.
 
-## Current backend coverage
+## Backend coverage
 
-The backend includes authentication and account editing, friend requests and blocks (including username/discriminator requests), user profiles and image uploads, guild creation/settings, channel management, member lookup and nicknames, roles and role assignments, channel permission overwrites, invites, bans, and one-to-one/group DMs. See `web/README.md` for the route list and installation steps.
+The backend currently registers 170 PHP API routes across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
-This is an expanding compatibility implementation, not a complete replacement for every Discord API. The public Discord Gateway and RPC documentation do not describe all private Web-client routes. OpenCord implements documented and bundle-verifiable behavior where the request/response contract is known; private endpoints with unknown semantics are intentionally not guessed. Voice/RTC, the local RPC-over-IPC server, Activity subscription/join metadata endpoints, billing, application commands/interactions, threads, reactions, all upload types, and several real-time event families remain outside the current supported scope.
+Route registration is not the same as complete API parity. The compatibility inventory distinguishes implemented behavior from partial contracts and unimplemented client features. The original client bundles were inspected to verify important route shapes, including guild-scoped message search, ban search, message pins, and attachment upload negotiation.
 
-## Setup
+## Gateway coverage
 
-Follow `web/README.md` to configure PHP and MariaDB, apply migrations, and serve the site. Follow `gateway/README.md` to configure and run the WebSocket service. The PHP backend and Gateway must point to the same MariaDB database.
+The Gateway implements JSON and zlib-stream transports, identify/resume, heartbeat handling, READY/GUILD_CREATE bootstrap, relationship bootstrap, presence and activity updates, voice-state updates, member requests, message dispatches, and synchronization of guild membership changes. It does not yet implement every opcode or every event used by the original client. See the compatibility inventory for the outstanding opcode and event families.
+
+## Explicit scope exclusions
+
+Billing, subscriptions, payment sources, checkout, Nitro purchases, Orbs, quests, and related purchase/reward systems are intentionally excluded. Nitro is operator-managed in the `users` table using `is_nitro`, `nitro`, and `nitro_since`; the backend does not implement payment or subscription flows.
+
+## Setup and verification
+
+Follow `web/README.md` to configure PHP and MariaDB, apply migrations, and serve the site. Follow `gateway/README.md` to configure and run the WebSocket service. The PHP backend and Gateway must use the same MariaDB database.
+
+GitHub Actions runs PHP syntax checks and the Gateway test suite on pushes to `main`. The workflow does not provision a production MariaDB instance, so SQL behavior and migrations still need integration testing against the target MariaDB version.
 
 Do not commit `.env` files or production credentials. Start from the provided `.env.example` files.
