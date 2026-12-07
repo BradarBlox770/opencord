@@ -830,7 +830,7 @@ return static function (router $router): void {
                 }
             }
         }
-        if (!$updates) {
+        if (!$updates && $overwriteInputs === null) {
             response::json(DiscordSerializer::channel($channel, true, (string)$user->id));
         }
 
