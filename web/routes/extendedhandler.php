@@ -657,6 +657,26 @@ return static function (router $router): void {
         http_response_code(204); exit;
     });
 
+    $router->post('/api/v9/channels/{channel_id}/thread-members/{user_id}', static function (array $p) use ($requireChannel, $canManageThread, $queue): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        global $db;
+        $target = $db->table('users')->where('id', $p['user_id'])->first();
+        if (!$target) response::notFound();
+        $existing = (bool)$db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $target->id)->first();
+        if ((int)$thread->type === 12 && !$existing && !(bool)$thread->invitable && !$canManageThread($thread, $user)) {
+            response::json(['message' => 'This private thread is not accepting invitations', 'code' => 50013], 403);
+        }
+        if (!$existing) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $target->id]);
+        $queue([(string)$target->id], 'THREAD_MEMBERS_UPDATE', [
+            'id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id,
+            'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(),
+            'added_members' => [['user_id' => (string)$target->id]],
+        ]);
+        http_response_code(204); exit;
+    });
+
     $router->delete('/api/v9/channels/{channel_id}/thread-members/{user_id}', static function (array $p) use ($requireChannel, $canManageThread, $queue): void {
         $user = authentication::requireUser();
         $thread = $requireChannel($p['channel_id'], $user);
