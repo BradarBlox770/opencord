@@ -392,11 +392,15 @@ test('Gateway emits MESSAGE_UPDATE when attachment or embed metadata changes', a
   await fixture.gateway.pollMessages();
   await waitForPacket(socket, (packet) => packet.t === 'MESSAGE_CREATE' && packet.d.id === '801');
 
-  fixture.repository.messages[0].attachments = [{
-    id: '901', filename: 'image.png', size: 1234,
-    url: 'https://media.example.invalid/image.png', proxy_url: 'https://media.example.invalid/image.png',
-  }];
-  fixture.repository.messages[0].embeds = [{ title: 'Attachment metadata changed' }];
+  const previous = fixture.repository.messages[0];
+  fixture.repository.messages[0] = {
+    ...previous,
+    attachments: [{
+      id: '901', filename: 'image.png', size: 1234,
+      url: 'https://media.example.invalid/image.png', proxy_url: 'https://media.example.invalid/image.png',
+    }],
+    embeds: [{ title: 'Attachment metadata changed' }],
+  };
   await fixture.gateway.pollMessages();
   const update = await waitForPacket(socket, (packet) => packet.t === 'MESSAGE_UPDATE' && packet.d.id === '801');
   assert.equal(update.d.attachments[0].id, '901');
