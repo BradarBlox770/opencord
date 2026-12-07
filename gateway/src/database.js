@@ -475,12 +475,27 @@ export class OpenCordDatabase {
     return rows.length > 0;
   }
 
-  async getGuildMembers(guildId, limit = 1000) {
+  async getGuildMembers(guildId, limit = 1000, filters = {}) {
+    const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 1000));
+    const userIds = Array.isArray(filters.userIds)
+      ? [...new Set(filters.userIds.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    const query = typeof filters.query === 'string' ? filters.query.trim().slice(0, 32) : '';
+    let where = 'gm.guild_id = ?';
+    const params = [guildId];
+    if (userIds.length) {
+      where += ` AND gm.user_id IN (${userIds.map(() => '?').join(',')})`;
+      params.push(...userIds);
+    } else if (query !== '') {
+      where += ' AND u.username LIKE ?';
+      params.push(query.replace(/[\\%_]/g, (value) => '\\\\' + value) + '%');
+    }
+    params.push(safeLimit);
     const [rows] = await this.pool.execute(
       `SELECT u.*, gm.joined_at, gm.nick, gm.communication_disabled_until FROM guild_members AS gm
        INNER JOIN users AS u ON u.id = gm.user_id
-       WHERE gm.guild_id = ? ORDER BY gm.joined_at ASC LIMIT ?`,
-      [guildId, Math.min(1000, Math.max(1, Number(limit) || 1000))],
+       WHERE ${where} ORDER BY gm.joined_at ASC LIMIT ?`,
+      params,
     );
     const [memberRoleRows] = await this.pool.execute(
       'SELECT user_id, role_id FROM guild_member_roles WHERE guild_id = ?',
