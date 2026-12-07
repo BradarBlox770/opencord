@@ -14,7 +14,7 @@ O alvo deste repositório é o cliente web incluído no snapshot local do OpenCo
 - Heartbeat normal (`OP 1`) e QOS heartbeat (`OP 40`), respondidos com `HEARTBEAT_ACK` (`OP 11`).
 - `RESUME` (`OP 6`), `INVALID_SESSION` (`OP 9`), histórico limitado de dispatches e retomada dentro da janela configurada.
 - `PRESENCE_UPDATE` (`OP 3`) com propagação para amigos e usuários que compartilham guilds.
-- `REQUEST_GUILD_MEMBERS` (`OP 8`) e resposta `GUILD_MEMBERS_CHUNK`.
+- `REQUEST_GUILD_MEMBERS` (`OP 8`) e resposta `GUILD_MEMBERS_CHUNK`, com filtros por IDs, busca por prefixo de username, nonce e presenças online quando solicitadas.
 - Assinaturas de guild (`OP 14` e `OP 37`) aceitas para o fluxo básico, já que os membros da guild são enviados no `GUILD_CREATE`.
 - Publicação de `MESSAGE_CREATE`, `MESSAGE_UPDATE` e `MESSAGE_DELETE` observando a tabela `messages`. Isso permite que mensagens inseridas pelo backend REST PHP cheguem aos clientes conectados sem acoplar o PHP ao processo Node.
 - Compressão `zlib-stream` persistente por conexão, com `Z_SYNC_FLUSH` entre pacotes, compatível com o modo escolhido pelo cliente web capturado.
