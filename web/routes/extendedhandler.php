@@ -1056,6 +1056,27 @@ return static function (router $router): void {
         $r = $db->table('guild_stickers')->where('guild_id', $p['guild_id'])->where('name', $name)->orderBy('id', 'desc')->first(); $audit($p['guild_id'], (string)$user->id, (string)$r->id, 61);
         response::json(['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'name' => $name, 'description' => $r->description, 'tags' => $tags, 'type' => 2, 'format_type' => (int)$r->format_type, 'asset' => (string)$r->asset_hash, 'available' => true, 'user' => authentication::serializeUser($user)], 201);
     });
+    $router->get('/api/v9/guilds/{guild_id}/stickers/{sticker_id}', static function (array $p) use ($membership): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $row = $db->table('guild_stickers')->where('guild_id', $p['guild_id'])->where('id', $p['sticker_id'])->first();
+        if (!$row) response::notFound();
+        $creator = $db->table('users')->where('id', $row->creator_id)->first();
+        response::json([
+            'id' => (string)$row->id,
+            'guild_id' => (string)$row->guild_id,
+            'name' => (string)$row->name,
+            'description' => $row->description,
+            'tags' => (string)$row->tags,
+            'type' => 2,
+            'format_type' => (int)$row->format_type,
+            'asset' => (string)$row->asset_hash,
+            'available' => true,
+            'user' => $creator ? authentication::serializeUser($creator) : null,
+        ]);
+    });
+
     $router->patch('/api/v9/guilds/{guild_id}/stickers/{sticker_id}', static function (array $p) use ($requireGuildPermission): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 8); $body = response::body(); global $db; $r = $db->table('guild_stickers')->where('id', $p['sticker_id'])->where('guild_id', $p['guild_id'])->first(); if (!$r) response::notFound(); $updates = [];
         if (isset($body['name'])) { $name = trim((string)$body['name']); if ($name === '' || mb_strlen($name) > 30) response::json(['message' => 'Invalid sticker name', 'code' => 50035], 400); $updates['name'] = $name; }
@@ -1239,6 +1260,27 @@ return static function (router $router): void {
         foreach ($rows as $r) $entries[] = ['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'user_id' => $r->user_id === null ? null : (string)$r->user_id, 'target_id' => $r->target_id === null ? null : (string)$r->target_id, 'action_type' => (int)$r->action_type, 'reason' => $r->reason, 'changes' => $r->changes_json ? (json_decode((string)$r->changes_json, true) ?: []) : [], 'options' => ['delete_member_days' => '0', 'members_removed' => '0'], 'created_at' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$r->created_at))];
         response::json(['audit_log_entries' => $entries, 'users' => [], 'webhooks' => []]);
     });
+    $router->get('/api/v9/guilds/{guild_id}/auto-moderation/rules/{rule_id}', static function (array $p) use ($membership, $json): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $row = $db->table('guild_auto_moderation_rules')->where('guild_id', $p['guild_id'])->where('id', $p['rule_id'])->first();
+        if (!$row) response::notFound();
+        response::json([
+            'id' => (string)$row->id,
+            'guild_id' => (string)$row->guild_id,
+            'creator_id' => (string)$row->creator_id,
+            'name' => (string)$row->name,
+            'event_type' => (int)$row->event_type,
+            'trigger_type' => (int)$row->trigger_type,
+            'trigger_metadata' => $json($row->trigger_metadata_json),
+            'actions' => $json($row->actions_json),
+            'enabled' => (bool)$row->enabled,
+            'exempt_roles' => $json($row->exempt_roles_json),
+            'exempt_channels' => $json($row->exempt_channels_json),
+        ]);
+    });
+
     $router->get('/api/v9/guilds/{guild_id}/auto-moderation/rules', static function (array $p) use ($membership, $json): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db; $rows = $db->table('guild_auto_moderation_rules')->where('guild_id', $p['guild_id'])->get(); $out = [];
         foreach ($rows as $r) $out[] = ['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'creator_id' => (string)$r->creator_id, 'name' => (string)$r->name, 'event_type' => (int)$r->event_type, 'trigger_type' => (int)$r->trigger_type, 'trigger_metadata' => $json($r->trigger_metadata_json), 'actions' => $json($r->actions_json), 'enabled' => (bool)$r->enabled, 'exempt_roles' => $json($r->exempt_roles_json), 'exempt_channels' => $json($r->exempt_channels_json)]; response::json($out);
