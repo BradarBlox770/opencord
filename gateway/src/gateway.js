@@ -16,8 +16,10 @@ const OP = Object.freeze({
   HELLO: 10,
   HEARTBEAT_ACK: 11,
   GUILD_SUBSCRIPTIONS: 14,
+  REQUEST_SOUNDBOARD_SOUNDS: 31,
   GUILD_SUBSCRIPTIONS_BULK: 37,
   QOS_HEARTBEAT: 40,
+  REQUEST_CHANNEL_INFO: 43,
 });
 
 function safeJson(value) {
@@ -201,6 +203,14 @@ export class OpenCordGateway {
 
       case OP.REQUEST_GUILD_MEMBERS:
         await this.requestGuildMembers(connection, packet.d ?? {});
+        return;
+
+      case OP.REQUEST_SOUNDBOARD_SOUNDS:
+        await this.requestSoundboardSounds(connection, packet.d ?? {});
+        return;
+
+      case OP.REQUEST_CHANNEL_INFO:
+        await this.requestChannelInfo(connection, packet.d ?? {});
         return;
 
       case OP.GUILD_SUBSCRIPTIONS:
@@ -539,6 +549,43 @@ export class OpenCordGateway {
     } finally {
       this.gatewayEventPolling = false;
     }
+  }
+
+  async requestSoundboardSounds(connection, data) {
+    const session = connection.session;
+    if (!session || typeof this.repository.getGuildSoundboardSounds !== 'function') return;
+    const guildIds = Array.isArray(data.guild_ids)
+      ? [...new Set(data.guild_ids.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    for (const guildId of guildIds) {
+      if (!(await this.repository.isGuildMember(session.userId, guildId))) continue;
+      const sounds = await this.repository.getGuildSoundboardSounds(guildId);
+      this.dispatch(session, 'SOUNDBOARD_SOUNDS', {
+        guild_id: guildId,
+        soundboard_sounds: Array.isArray(sounds) ? sounds : [],
+      });
+    }
+  }
+
+  async requestChannelInfo(connection, data) {
+    const session = connection.session;
+    if (!session || typeof data.guild_id !== 'string'
+      || typeof this.repository.getChannelInfo !== 'function') return;
+    const guildId = String(data.guild_id);
+    if (!(await this.repository.isGuildMember(session.userId, guildId))) return;
+    const channelIds = Array.isArray(data.channel_ids)
+      ? [...new Set(data.channel_ids.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    if (!channelIds.length) return;
+    const requestedFields = Array.isArray(data.fields)
+      ? [...new Set(data.fields.filter((field) => field === 'status' || field === 'voice_start_time'))]
+      : [];
+    if (!requestedFields.length) return;
+    const channels = await this.repository.getChannelInfo(guildId, channelIds, requestedFields);
+    this.dispatch(session, 'CHANNEL_INFO', {
+      guild_id: guildId,
+      channels: Array.isArray(channels) ? channels : [],
+    });
   }
 
   async requestGuildMembers(connection, data) {
