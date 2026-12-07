@@ -5,6 +5,7 @@ use opencord\authentication;
 use opencord\Community;
 use opencord\DiscordSerializer;
 use opencord\MediaStorage;
+use opencord\S3Storage;
 use opencord\response;
 use opencord\router;
 
