@@ -8,10 +8,12 @@ const publicUser = (row) => ({
   global_name: row.global_name ?? null,
   discriminator: '0',
   avatar: row.avatar ?? null,
+  banner: row.banner ?? null,
+  accent_color: row.accent_color == null ? null : Number(row.accent_color),
+  bio: row.bio ?? null,
+  pronouns: row.pronouns ?? null,
   bot: false,
   system: false,
-  mfa_enabled: Boolean(row.mfa_enabled),
-  verified: Boolean(row.verified),
   flags: Number(row.flags ?? 0),
   public_flags: Number(row.public_flags ?? 0),
 });
@@ -19,6 +21,8 @@ const publicUser = (row) => ({
 const fullUser = (row) => ({
   ...publicUser(row),
   email: String(row.email),
+  mfa_enabled: Boolean(row.mfa_enabled),
+  verified: Boolean(row.verified),
 });
 
 function serializeChannel(row, recipients = []) {
@@ -33,13 +37,15 @@ function serializeChannel(row, recipients = []) {
     nsfw: Boolean(row.nsfw),
     last_message_id: row.last_message_id == null ? null : String(row.last_message_id),
     rate_limit_per_user: Number(row.rate_limit_per_user ?? 0),
+    icon: row.icon ?? null,
+    owner_id: row.owner_id == null ? null : String(row.owner_id),
     permission_overwrites: [],
     flags: 0,
     ...(isDm ? { recipients } : {}),
   };
 }
 
-function serializeGuild(row, membership, channels = [], members = []) {
+function serializeGuild(row, membership, channels = [], members = [], roles = []) {
   const guildId = String(row.id);
   const defaultRole = {
     id: guildId,
@@ -49,11 +55,20 @@ function serializeGuild(row, membership, channels = [], members = []) {
     icon: null,
     unicode_emoji: null,
     position: 0,
-    permissions: String(membership?.permissions ?? '0'),
+    permissions: '3072',
     managed: false,
     mentionable: false,
     flags: 0,
+    tags: null,
   };
+  const features = (() => {
+    try {
+      const parsed = JSON.parse(row.features_json ?? '[]');
+      return Array.isArray(parsed) ? parsed.filter((value) => typeof value === 'string') : [];
+    } catch {
+      return [];
+    }
+  })();
   return {
     id: guildId,
     name: String(row.name),
@@ -61,26 +76,26 @@ function serializeGuild(row, membership, channels = [], members = []) {
     owner_id: String(row.owner_id),
     owner: Boolean(membership?.is_owner),
     permissions: String(membership?.permissions ?? '0'),
-    features: [],
+    features,
     approximate_member_count: Number(row.member_count ?? members.length),
     approximate_presence_count: 0,
-    splash: null,
-    banner: null,
-    description: null,
+    splash: row.splash ?? null,
+    banner: row.banner ?? null,
+    description: row.description ?? null,
     vanity_url_code: null,
-    verification_level: 0,
-    default_message_notifications: 0,
-    explicit_content_filter: 0,
-    roles: [defaultRole],
+    verification_level: Number(row.verification_level ?? 0),
+    default_message_notifications: Number(row.default_message_notifications ?? 0),
+    explicit_content_filter: Number(row.explicit_content_filter ?? 0),
+    roles: roles.length ? roles : [defaultRole],
     emojis: [],
     stickers: [],
     mfa_level: 0,
     premium_tier: 0,
     premium_subscription_count: 0,
-    nsfw_level: 0,
-    system_channel_id: null,
-    rules_channel_id: null,
-    public_updates_channel_id: null,
+    nsfw_level: Number(row.nsfw_level ?? 0),
+    system_channel_id: row.system_channel_id == null ? null : String(row.system_channel_id),
+    rules_channel_id: row.rules_channel_id == null ? null : String(row.rules_channel_id),
+    public_updates_channel_id: row.public_updates_channel_id == null ? null : String(row.public_updates_channel_id),
     channels,
     threads: [],
     members,
@@ -89,6 +104,23 @@ function serializeGuild(row, membership, channels = [], members = []) {
     stage_instances: [],
     incidents_data: null,
     data_mode: 'full',
+  };
+}
+
+function serializeRole(row) {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    color: Number(row.color ?? 0),
+    hoist: Boolean(row.hoist),
+    icon: null,
+    unicode_emoji: null,
+    position: Number(row.position ?? 0),
+    permissions: String(row.permissions ?? '0'),
+    managed: Boolean(row.managed),
+    mentionable: Boolean(row.mentionable),
+    flags: 0,
+    tags: null,
   };
 }
 
@@ -193,7 +225,7 @@ export class OpenCordDatabase {
     }
 
     const [relationshipRows] = await this.pool.execute(
-      `SELECT r.type, u.* FROM relationships AS r
+      `SELECT r.type, r.target_id AS relationship_id, u.* FROM relationships AS r
        INNER JOIN users AS u ON u.id = r.target_id
        WHERE r.user_id = ? ORDER BY u.username ASC`,
       [userId],
@@ -219,15 +251,30 @@ export class OpenCordDatabase {
         [guild.id],
       );
       const [memberRows] = await this.pool.execute(
-        `SELECT u.*, gm.joined_at FROM guild_members AS gm
+        `SELECT u.*, gm.joined_at, gm.nick FROM guild_members AS gm
          INNER JOIN users AS u ON u.id = gm.user_id
          WHERE gm.guild_id = ? ORDER BY gm.joined_at ASC`,
         [guild.id],
       );
+      const [roleRows] = await this.pool.execute(
+        'SELECT * FROM guild_roles WHERE guild_id = ? ORDER BY position DESC, id ASC',
+        [guild.id],
+      );
+      const [memberRoleRows] = await this.pool.execute(
+        'SELECT user_id, role_id FROM guild_member_roles WHERE guild_id = ?',
+        [guild.id],
+      );
+      const rolesByUser = new Map();
+      for (const row of memberRoleRows) {
+        const key = String(row.user_id);
+        const ids = rolesByUser.get(key) ?? [];
+        ids.push(String(row.role_id));
+        rolesByUser.set(key, ids);
+      }
       const members = memberRows.map((member) => ({
         user: publicUser(member),
-        nick: null,
-        roles: [String(guild.id)],
+        nick: member.nick ?? null,
+        roles: [...new Set([String(guild.id), ...(rolesByUser.get(String(member.id)) ?? [])])],
         joined_at: new Date(member.joined_at).toISOString(),
         deaf: false,
         mute: false,
@@ -239,6 +286,7 @@ export class OpenCordDatabase {
         guild,
         channelRows.map((channel) => serializeChannel(channel)),
         members,
+        roleRows.map(serializeRole),
       ));
     }
 
@@ -247,7 +295,7 @@ export class OpenCordDatabase {
       guilds,
       privateChannels,
       relationships: relationshipRows.map((relationship) => ({
-        id: String(relationship.id),
+        id: String(relationship.relationship_id),
         type: Number(relationship.type),
         user: publicUser(relationship),
       })),
@@ -265,15 +313,26 @@ export class OpenCordDatabase {
 
   async getGuildMembers(guildId, limit = 1000) {
     const [rows] = await this.pool.execute(
-      `SELECT u.*, gm.joined_at FROM guild_members AS gm
+      `SELECT u.*, gm.joined_at, gm.nick FROM guild_members AS gm
        INNER JOIN users AS u ON u.id = gm.user_id
        WHERE gm.guild_id = ? ORDER BY gm.joined_at ASC LIMIT ?`,
       [guildId, Math.min(1000, Math.max(1, Number(limit) || 1000))],
     );
+    const [memberRoleRows] = await this.pool.execute(
+      'SELECT user_id, role_id FROM guild_member_roles WHERE guild_id = ?',
+      [guildId],
+    );
+    const rolesByUser = new Map();
+    for (const role of memberRoleRows) {
+      const key = String(role.user_id);
+      const ids = rolesByUser.get(key) ?? [];
+      ids.push(String(role.role_id));
+      rolesByUser.set(key, ids);
+    }
     return rows.map((row) => ({
       user: publicUser(row),
-      nick: null,
-      roles: [String(guildId)],
+      nick: row.nick ?? null,
+      roles: [...new Set([String(guildId), ...(rolesByUser.get(String(row.id)) ?? [])])],
       joined_at: new Date(row.joined_at).toISOString(),
       deaf: false,
       mute: false,
@@ -340,4 +399,4 @@ export class OpenCordDatabase {
   }
 }
 
-export const serializers = Object.freeze({ publicUser, fullUser, serializeGuild, serializeChannel, serializeMessage });
+export const serializers = Object.freeze({ publicUser, fullUser, serializeGuild, serializeChannel, serializeRole, serializeMessage });

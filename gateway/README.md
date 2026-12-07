@@ -66,32 +66,15 @@ O Gateway usa uma porta própria. Não tente iniciar PHP e Node na mesma porta.
 
 ## Conectar o cliente do OpenCord
 
-O `app.php` atual do OpenCord adapta o protocolo do endpoint, mas por padrão mantém o Gateway no mesmo host/porta do PHP. Como este repositório roda separadamente na porta `3001`, altere o trecho de `app.php` que atualmente contém:
+O `web/app.php` já lê `GATEWAY_URL` do `.env` do PHP e injeta o endereço no cliente original. Não é necessário editar o HTML nem modificar os bundles do Discord Web.
 
-```php
-$html = preg_replace('/("GATEWAY_ENDPOINT"\s*:\s*)"wss:\/\//', '$1"' . $gatewayProtocol, $html, 1) ?? $html;
-```
-
-Substitua por:
-
-```php
-$gatewayUrl = (string)oc_env('GATEWAY_URL', $gatewayProtocol . $host . '/gateway');
-$gatewayUrlJson = json_encode($gatewayUrl, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-$html = preg_replace(
-    '/("GATEWAY_ENDPOINT"\s*:\s*)"[^"]*"/',
-    '$1' . $gatewayUrlJson,
-    $html,
-    1
-) ?? $html;
-```
-
-Depois, adicione ao `.env` do OpenCord PHP:
+No arquivo `web/.env`, configure a URL do Gateway:
 
 ```dotenv
 GATEWAY_URL=ws://127.0.0.1:3001/gateway
 ```
 
-Abra novamente o site e confira no DevTools > Network > WS se a conexão `/gateway?encoding=json&v=9&compress=zlib-stream` recebe status `101 Switching Protocols`.
+Para um site HTTPS, use `wss://` no endereço público do Gateway. Abra novamente `/app` e confira no DevTools > Network > WS se a conexão `/gateway?encoding=json&v=9&compress=zlib-stream` recebe status `101 Switching Protocols`.
 
 ### Usar um domínio HTTPS com Nginx
 

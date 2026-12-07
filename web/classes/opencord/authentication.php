@@ -74,21 +74,28 @@ final class authentication
         }
     }
 
-    public static function serializeUser(object $user): array
+    public static function serializeUser(object $user, bool $includePrivateFields = false): array
     {
-        return [
+        $serialized = [
             'id' => (string)$user->id,
             'username' => (string)$user->username,
             'global_name' => $user->global_name,
             'discriminator' => '0',
             'avatar' => $user->avatar,
+            'banner' => $user->banner ?? null,
+            'accent_color' => isset($user->accent_color) ? (int)$user->accent_color : null,
+            'bio' => $user->bio ?? null,
+            'pronouns' => $user->pronouns ?? null,
             'bot' => false,
             'system' => false,
-            'mfa_enabled' => (bool)$user->mfa_enabled,
-            'verified' => (bool)$user->verified,
-            'email' => (string)$user->email,
             'flags' => (int)$user->flags,
             'public_flags' => (int)$user->public_flags
         ];
+        if ($includePrivateFields) {
+            $serialized['email'] = (string)$user->email;
+            $serialized['mfa_enabled'] = (bool)$user->mfa_enabled;
+            $serialized['verified'] = (bool)$user->verified;
+        }
+        return $serialized;
     }
 }

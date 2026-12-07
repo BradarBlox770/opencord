@@ -77,6 +77,87 @@ return static function (router $router): void {
         response::json($settings);
     });
 
+    $applyRelationship = static function (object $user, string $targetId, int $requestedType): array {
+        global $db;
+        if (!ctype_digit($targetId) || (string)$user->id === $targetId) {
+            response::json(['message' => 'Invalid relationship target', 'code' => 50035], 400);
+        }
+        $target = $db->table('users')->where('id', $targetId)->first();
+        if (!$target || (int)$target->disabled === 1) {
+            response::notFound();
+        }
+
+        $current = $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->first();
+        $reverse = $db->table('relationships')->where('user_id', $targetId)->where('target_id', $user->id)->first();
+
+        if ($requestedType === 2) {
+            $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->delete();
+            $db->table('relationships')->where('user_id', $targetId)->where('target_id', $user->id)->delete();
+            $db->table('relationships')->insert([
+                'user_id' => $user->id,
+                'target_id' => $targetId,
+                'type' => 2,
+                'created_at' => date('Y-m-d H:i:s')
+            ]);
+            $type = 2;
+        } elseif ($requestedType === 1) {
+            if ($current && (int)$current->type === 1) {
+                $type = 1;
+            } elseif ($current && (int)$current->type === 3) {
+                $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->update(['type' => 1]);
+                if ($reverse && (int)$reverse->type !== 2) {
+                    $db->table('relationships')->where('user_id', $targetId)->where('target_id', $user->id)->update(['type' => 1]);
+                } elseif (!$reverse) {
+                    $db->table('relationships')->insert([
+                        'user_id' => $targetId,
+                        'target_id' => $user->id,
+                        'type' => 1,
+                        'created_at' => date('Y-m-d H:i:s')
+                    ]);
+                }
+                $type = 1;
+            } else {
+                if ($reverse && (int)$reverse->type === 2) {
+                    response::json(['message' => 'This user is not accepting friend requests from you', 'code' => 50007], 403);
+                }
+                if ($current && (int)$current->type === 2) {
+                    $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->delete();
+                    $current = null;
+                }
+                if ($current && (int)$current->type !== 4) {
+                    $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->update(['type' => 4]);
+                } elseif (!$current) {
+                    $db->table('relationships')->insert([
+                        'user_id' => $user->id,
+                        'target_id' => $targetId,
+                        'type' => 4,
+                        'created_at' => date('Y-m-d H:i:s')
+                    ]);
+                }
+                if ($reverse && (int)$reverse->type !== 2) {
+                    $db->table('relationships')->where('user_id', $targetId)->where('target_id', $user->id)->update(['type' => 3]);
+                } elseif (!$reverse) {
+                    $db->table('relationships')->insert([
+                        'user_id' => $targetId,
+                        'target_id' => $user->id,
+                        'type' => 3,
+                        'created_at' => date('Y-m-d H:i:s')
+                    ]);
+                }
+                $type = 4;
+            }
+        } else {
+            response::json(['message' => 'Unsupported relationship type', 'code' => 50035], 400);
+        }
+
+        return [
+            'id' => (string)$target->id,
+            'type' => $type,
+            'nickname' => null,
+            'user' => authentication::serializeUser($target)
+        ];
+    };
+
     $router->get('/api/v9/users/@me/relationships', static function (): void {
         $user = authentication::requireUser();
         global $db;
@@ -84,7 +165,7 @@ return static function (router $router): void {
         $result = [];
         foreach ($relationships as $relationship) {
             $target = $db->table('users')->where('id', $relationship->target_id)->first();
-            if (!$target) {
+            if (!$target || (int)$target->disabled === 1) {
                 continue;
             }
             $result[] = [
@@ -97,42 +178,41 @@ return static function (router $router): void {
         response::json($result);
     });
 
-    $router->put('/api/v9/users/@me/relationships/{target_id}', static function (array $params): void {
+    $router->put('/api/v9/users/@me/relationships/{target_id}', static function (array $params) use ($applyRelationship): void {
         $user = authentication::requireUser();
-        if ((string)$user->id === (string)$params['target_id']) {
-            response::json(['message' => 'You cannot create a relationship with yourself', 'code' => 50035], 400);
-        }
+        $body = response::body();
+        $type = (int)($body['type'] ?? 1);
+        response::json($applyRelationship($user, (string)$params['target_id'], $type));
+    });
 
-        global $db;
-        $target = $db->table('users')->where('id', $params['target_id'])->first();
-        if (!$target || (int)$target->disabled === 1) {
-            response::notFound();
-        }
+    $router->patch('/api/v9/users/@me/relationships/{target_id}', static function (array $params) use ($applyRelationship): void {
+        $user = authentication::requireUser();
+        response::json($applyRelationship($user, (string)$params['target_id'], 1));
+    });
 
-        $existing = $db->table('relationships')->where('user_id', $user->id)->where('target_id', $target->id)->first();
-        if ($existing) {
-            $db->table('relationships')->where('user_id', $user->id)->where('target_id', $target->id)->update(['type' => 1]);
-        } else {
-            $db->table('relationships')->insert([
-                'user_id' => $user->id,
-                'target_id' => $target->id,
-                'type' => 1,
-                'created_at' => date('Y-m-d H:i:s')
-            ]);
-        }
-
-        response::json([
-            'id' => (string)$target->id,
-            'type' => 1,
-            'nickname' => null,
-            'user' => authentication::serializeUser($target)
-        ]);
+    $router->post('/api/v9/users/@me/relationships', static function () use ($applyRelationship): void {
+        $user = authentication::requireUser();
+        $body = response::body();
+        $targetId = (string)($body['user_id'] ?? $body['id'] ?? '');
+        response::json($applyRelationship($user, $targetId, (int)($body['type'] ?? 1)), 201);
     });
 
     $router->delete('/api/v9/users/@me/relationships/{target_id}', static function (array $params): void {
         $user = authentication::requireUser();
         global $db;
-        $db->table('relationships')->where('user_id', $user->id)->where('target_id', $params['target_id'])->delete();
+        $targetId = (string)$params['target_id'];
+        $current = $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->first();
+        if ($current) {
+            $currentType = (int)$current->type;
+            $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->delete();
+            if (in_array($currentType, [1, 3, 4], true)) {
+                $db->table('relationships')
+                    ->where('user_id', $targetId)
+                    ->where('target_id', $user->id)
+                    ->whereIn('type', [1, 3, 4])
+                    ->delete();
+            }
+        }
         http_response_code(204);
         exit;
     });
@@ -141,10 +221,11 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         $body = response::body();
         $updates = [];
+        global $db;
 
         if (array_key_exists('global_name', $body)) {
-            $name = trim((string)$body['global_name']);
-            if ($name === '' || mb_strlen($name) > 32) {
+            $name = $body['global_name'] === null ? null : trim((string)$body['global_name']);
+            if ($name !== null && ($name === '' || mb_strlen($name) > 32)) {
                 response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
             }
             $updates['global_name'] = $name;
@@ -155,7 +236,6 @@ return static function (router $router): void {
             if (!preg_match('/^[a-z0-9_.]{2,32}$/i', $username)) {
                 response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
             }
-            global $db;
             $exists = $db->table('users')->where('username', $username)->where('id', '<>', $user->id)->first();
             if ($exists) {
                 response::json(['message' => 'Username is already taken', 'code' => 50035], 400);
@@ -163,14 +243,46 @@ return static function (router $router): void {
             $updates['username'] = $username;
         }
 
-        if (!$updates) {
-            response::json(authentication::serializeUser($user));
+        foreach (['bio' => 190, 'pronouns' => 40] as $field => $maximum) {
+            if (array_key_exists($field, $body)) {
+                $value = $body[$field] === null ? null : trim((string)$body[$field]);
+                if ($value !== null && mb_strlen($value) > $maximum) {
+                    response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
+                }
+                $updates[$field] = ($value === '') ? null : $value;
+            }
         }
 
-        global $db;
+        if (array_key_exists('accent_color', $body)) {
+            $color = $body['accent_color'];
+            if ($color !== null && (!is_numeric($color) || (int)$color < 0 || (int)$color > 16777215)) {
+                response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
+            }
+            $updates['accent_color'] = $color === null ? null : (int)$color;
+        }
+
+        foreach (['avatar' => 'avatar', 'banner' => 'banner'] as $field => $kind) {
+            if (!array_key_exists($field, $body)) {
+                continue;
+            }
+            if ($body[$field] === null || $body[$field] === '') {
+                $updates[$field] = null;
+                continue;
+            }
+            try {
+                $updates[$field] = \opencord\MediaStorage::storeDataUri((string)$body[$field], $kind, (string)$user->id);
+            } catch (\InvalidArgumentException $exception) {
+                response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
+            }
+        }
+
+        if (!$updates) {
+            response::json(authentication::serializeUser($user, true));
+        }
+
         $db->table('users')->where('id', $user->id)->update($updates);
         $fresh = $db->table('users')->where('id', $user->id)->first();
-        response::json(authentication::serializeUser($fresh));
+        response::json(authentication::serializeUser($fresh, true));
     });
 
     $router->post('/api/v9/users/@me/delete', static function (): void {

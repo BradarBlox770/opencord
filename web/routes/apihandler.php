@@ -31,7 +31,7 @@ return static function (router $router): void {
         }
 
         response::json([
-            'user' => authentication::serializeUser($result['user']),
+            'user' => authentication::serializeUser($result['user'], true),
             'token' => $result['token']
         ]);
     });
@@ -87,7 +87,7 @@ return static function (router $router): void {
         if (!$result) {
             response::json(['message' => 'Account created but login failed', 'code' => 0], 500);
         }
-        response::json(['user' => authentication::serializeUser($result['user']), 'token' => $result['token']], 201);
+        response::json(['user' => authentication::serializeUser($result['user'], true), 'token' => $result['token']], 201);
     });
 
     $router->post('/api/v9/auth/logout', static function (): void {
@@ -96,7 +96,7 @@ return static function (router $router): void {
     });
 
     $router->get('/api/v9/users/@me', static function (): void {
-        response::json(authentication::serializeUser(authentication::requireUser()));
+        response::json(authentication::serializeUser(authentication::requireUser(), true));
     });
 
     $router->get('/api/v9/users/@me/guilds', static function (): void {
@@ -149,6 +149,36 @@ return static function (router $router): void {
             }
             $updates['name'] = $name;
         }
+        if (array_key_exists('description', $body)) {
+            $description = $body['description'] === null ? null : trim((string)$body['description']);
+            if ($description !== null && mb_strlen($description) > 120) {
+                response::json(['message' => 'Guild description is too long', 'code' => 50035], 400);
+            }
+            $updates['description'] = $description;
+        }
+        foreach (['verification_level' => [0, 4], 'default_message_notifications' => [0, 1], 'explicit_content_filter' => [0, 2], 'nsfw_level' => [0, 5]] as $field => [$minimum, $maximum]) {
+            if (array_key_exists($field, $body)) {
+                $value = (int)$body[$field];
+                if ($value < $minimum || $value > $maximum) response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
+                $updates[$field] = $value;
+            }
+        }
+        if (array_key_exists('preferred_locale', $body)) {
+            $locale = trim((string)$body['preferred_locale']);
+            if ($locale === '' || mb_strlen($locale) > 16) response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
+            $updates['preferred_locale'] = $locale;
+        }
+        if (array_key_exists('icon', $body)) {
+            if ($body['icon'] === null || $body['icon'] === '') {
+                $updates['icon'] = null;
+            } else {
+                try {
+                    $updates['icon'] = \opencord\MediaStorage::storeDataUri((string)$body['icon'], 'icon', (string)$params['guild_id']);
+                } catch (\InvalidArgumentException $exception) {
+                    response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
+                }
+            }
+        }
         if (!$updates) {
             response::json(['message' => 'No valid guild fields were supplied', 'code' => 50035], 400);
         }
@@ -158,7 +188,7 @@ return static function (router $router): void {
             ->where('guild_id', $params['guild_id'])
             ->where('user_id', $user->id)
             ->first();
-        if (!$membership || (!(bool)$membership->is_owner && (((int)$membership->permissions & 32) !== 32))) {
+        if (!$membership || !\opencord\Community::hasPermission($membership, 32)) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $db->table('guilds')->where('id', $params['guild_id'])->update($updates);
@@ -182,8 +212,13 @@ return static function (router $router): void {
         $channels = $db->table('channels')->where('guild_id', $guild->id)->get();
         foreach ($channels as $channel) {
             $db->table('messages')->where('channel_id', $channel->id)->delete();
+            $db->table('channel_permission_overwrites')->where('channel_id', $channel->id)->delete();
             $db->table('channels')->where('id', $channel->id)->delete();
         }
+        $db->table('guild_invites')->where('guild_id', $guild->id)->delete();
+        $db->table('guild_bans')->where('guild_id', $guild->id)->delete();
+        $db->table('guild_member_roles')->where('guild_id', $guild->id)->delete();
+        $db->table('guild_roles')->where('guild_id', $guild->id)->delete();
         $db->table('guild_members')->where('guild_id', $guild->id)->delete();
         $db->table('guilds')->where('id', $guild->id)->delete();
         response::json(new stdClass());
@@ -204,8 +239,13 @@ return static function (router $router): void {
         $channels = $db->table('channels')->where('guild_id', $guild->id)->get();
         foreach ($channels as $channel) {
             $db->table('messages')->where('channel_id', $channel->id)->delete();
+            $db->table('channel_permission_overwrites')->where('channel_id', $channel->id)->delete();
             $db->table('channels')->where('id', $channel->id)->delete();
         }
+        $db->table('guild_invites')->where('guild_id', $guild->id)->delete();
+        $db->table('guild_bans')->where('guild_id', $guild->id)->delete();
+        $db->table('guild_member_roles')->where('guild_id', $guild->id)->delete();
+        $db->table('guild_roles')->where('guild_id', $guild->id)->delete();
         $db->table('guild_members')->where('guild_id', $guild->id)->delete();
         $db->table('guilds')->where('id', $guild->id)->delete();
         http_response_code(204);
@@ -225,6 +265,7 @@ return static function (router $router): void {
         if ((bool)$membership->is_owner) {
             response::json(['message' => 'The guild owner must delete the guild instead of leaving it', 'code' => 50013], 403);
         }
+        $db->table('guild_member_roles')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->delete();
         $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->delete();
         $guild = $db->table('guilds')->where('id', $params['guild_id'])->first();
         if ($guild) {
@@ -260,6 +301,19 @@ return static function (router $router): void {
             'is_owner' => 1,
             'permissions' => '8'
         ]);
+        $db->table('guild_roles')->insert([
+            'id' => $guild->id,
+            'guild_id' => $guild->id,
+            'name' => '@everyone',
+            'permissions' => '3072',
+            'position' => 0,
+            'created_at' => date('Y-m-d H:i:s')
+        ]);
+        $db->table('guild_member_roles')->insert([
+            'guild_id' => $guild->id,
+            'user_id' => $user->id,
+            'role_id' => $guild->id
+        ]);
         $defaultChannelId = $db->table('channels')->insert([
             'guild_id' => $guild->id,
             'type' => 0,
@@ -268,6 +322,10 @@ return static function (router $router): void {
             'created_at' => date('Y-m-d H:i:s')
         ]);
         $defaultChannel = $defaultChannelId ? $db->table('channels')->where('id', $defaultChannelId)->first() : null;
+        if ($defaultChannel) {
+            $db->table('guilds')->where('id', $guild->id)->update(['system_channel_id' => $defaultChannel->id]);
+            $guild = $db->table('guilds')->where('id', $guild->id)->first();
+        }
 
         response::json([
             'id' => (string)$guild->id,
@@ -285,7 +343,7 @@ return static function (router $router): void {
             'verification_level' => 0,
             'default_message_notifications' => 0,
             'explicit_content_filter' => 0,
-            'roles' => [],
+            'roles' => \opencord\Community::roles((string)$guild->id),
             'emojis' => [],
             'stickers' => [],
             'mfa_level' => 0,
@@ -389,7 +447,9 @@ return static function (router $router): void {
             'guild_id' => null,
             'type' => count($recipients) === 1 ? 1 : 3,
             'position' => 0,
-            'name' => $name,
+            'name' => count($recipients) > 1 && isset($body['name']) ? mb_substr(trim((string)$body['name']), 0, 100) : $name,
+            'owner_id' => $user->id,
+            'icon' => null,
             'created_at' => date('Y-m-d H:i:s')
         ]);
         $channel = $channelId ? $db->table('channels')->where('id', $channelId)->first() : null;
@@ -451,7 +511,9 @@ return static function (router $router): void {
         $channels = $db->table('channels')->where('guild_id', $params['guild_id'])->orderBy('position', 'asc')->get();
         $result = [];
         foreach ($channels as $channel) {
-            $result[] = DiscordSerializer::channel($channel, false);
+            if (DiscordSerializer::canAccessChannel($channel, $user)) {
+                $result[] = DiscordSerializer::channel($channel, false);
+            }
         }
         response::json($result);
     });
@@ -467,7 +529,7 @@ return static function (router $router): void {
 
         global $db;
         $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
-        if (!$membership || (!(bool)$membership->is_owner && (((int)$membership->permissions & 8) !== 8))) {
+        if (!$membership || !\opencord\Community::hasPermission($membership, 16)) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $guild = $db->table('guilds')->where('id', $params['guild_id'])->first();
@@ -511,6 +573,17 @@ return static function (router $router): void {
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
         }
+        if (array_key_exists('icon', $body) && $channel->guild_id === null && (int)$channel->type === 3) {
+            if ($body['icon'] === null || $body['icon'] === '') {
+                $updates['icon'] = null;
+            } else {
+                try {
+                    $updates['icon'] = \opencord\MediaStorage::storeDataUri((string)$body['icon'], 'icon', (string)$channel->id);
+                } catch (\InvalidArgumentException $exception) {
+                    response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
+                }
+            }
+        }
         if (!$updates) {
             response::json(DiscordSerializer::channel($channel, true, (string)$user->id));
         }
@@ -521,8 +594,7 @@ return static function (router $router): void {
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            $permissions = $membership ? (int)$membership->permissions : 0;
-            if (!$membership || (!(bool)$membership->is_owner && (($permissions & 8) !== 8) && (($permissions & 16) !== 16))) {
+            if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
                 response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
             }
         } elseif ((int)$channel->type !== 3) {
@@ -559,11 +631,11 @@ return static function (router $router): void {
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            $permissions = $membership ? (int)$membership->permissions : 0;
-            if (!$membership || (!(bool)$membership->is_owner && (($permissions & 8) !== 8) && (($permissions & 16) !== 16))) {
+            if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
                 response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
             }
             $db->table('messages')->where('channel_id', $channel->id)->delete();
+            $db->table('channel_permission_overwrites')->where('channel_id', $channel->id)->delete();
             $db->table('channels')->where('id', $channel->id)->delete();
         }
         http_response_code(204);
@@ -608,6 +680,9 @@ return static function (router $router): void {
     $router->post('/api/v9/channels/{channel_id}/messages', static function (array $params): void {
         $user = authentication::requireUser();
         $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        if (!DiscordSerializer::canSendMessage($channel, $user)) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
         $body = response::body();
         $content = (string)($body['content'] ?? '');
         if (trim($content) === '' || mb_strlen($content) > 2000) {

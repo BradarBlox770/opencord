@@ -211,3 +211,4 @@ test('REST-backed message rows become MESSAGE_CREATE dispatches', async (t) => {
   assert.equal(message.d.content, 'hello realtime');
   assert.equal(message.d.channel_id, '300');
 });
+

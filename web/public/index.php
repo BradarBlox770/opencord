@@ -4,6 +4,38 @@ declare(strict_types=1);
 $projectRoot = dirname(__DIR__);
 $requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
+if (preg_match('#^/(avatars|banners|icons)/([0-9]{1,20})/([a-f0-9]{32})\.(png|jpe?g|gif|webp)$#i', $requestPath, $mediaMatch)) {
+    $kind = strtolower($mediaMatch[1]);
+    $ownerId = $mediaMatch[2];
+    $hash = strtolower($mediaMatch[3]);
+    $mediaDirectory = $projectRoot . '/storage/media/' . $kind;
+    $mediaFiles = glob($mediaDirectory . '/' . $ownerId . '_' . $hash . '.*') ?: [];
+    $mediaPath = null;
+    foreach ($mediaFiles as $candidate) {
+        $extension = strtolower(pathinfo($candidate, PATHINFO_EXTENSION));
+        if (in_array($extension, ['png', 'jpg', 'jpeg', 'gif', 'webp'], true) && is_file($candidate)) {
+            $mediaPath = $candidate;
+            break;
+        }
+    }
+    if ($mediaPath === null) {
+        http_response_code(404);
+        exit;
+    }
+    $mime = function_exists('mime_content_type') ? mime_content_type($mediaPath) : false;
+    $allowedMimes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+    if (!in_array($mime, $allowedMimes, true)) {
+        http_response_code(404);
+        exit;
+    }
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . (string)filesize($mediaPath));
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: public, max-age=31536000, immutable');
+    readfile($mediaPath);
+    exit;
+}
+
 if (str_starts_with($requestPath, '/assets/')) {
     $relativePath = rawurldecode(substr($requestPath, 8));
 
@@ -224,6 +256,8 @@ if ($ban) {
 $router = new \opencord\router();
 $registerApiRoutes = require $projectRoot . '/routes/apihandler.php';
 $registerAccountRoutes = require $projectRoot . '/routes/accounthandler.php';
+$registerCommunityRoutes = require $projectRoot . '/routes/communityhandler.php';
 $registerApiRoutes($router);
 $registerAccountRoutes($router);
+$registerCommunityRoutes($router);
 $router->dispatch();

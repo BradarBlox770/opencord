@@ -1,4 +1,8 @@
 web/.env
 !web/.env.example
+gateway/.env
+!gateway/.env.example
 web/storage/*
 !web/storage/.gitkeep
+node_modules/
+.DS_Store

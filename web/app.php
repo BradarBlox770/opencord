@@ -28,6 +28,8 @@ if ($html === false) {
 
 $hostEscaped = htmlspecialchars($host, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $html = str_replace('__OPENCORD_HOST__', $hostEscaped, $html);
+$cdnHostJson = json_encode($host, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+$html = preg_replace('/(\"CDN_HOST\"\s*:\s*)\"[^\"]*\"/', '$1' . $cdnHostJson, $html, 1) ?? $html;
 
 
 // The downloaded client snapshot was built for Discord's HTTPS production site.
@@ -45,11 +47,6 @@ $html = preg_replace_callback(
     $html,
     1
 ) ?? $html;
-
-// The downloaded client snapshot was built for Discord's HTTPS production site.
-// Adapt its protocol settings to the actual local host so HTTP development works.
-$html = preg_replace('/("API_PROTOCOL"\s*:\s*)"https:"/', '$1"' . $apiProtocol . '"', $html, 1) ?? $html;
-$html = preg_replace('/("GATEWAY_ENDPOINT"\s*:\s*)"wss:\/\//', '$1"' . $gatewayProtocol, $html, 1) ?? $html;
 
 // This script was injected by Cloudflare when the source HTML was captured.
 // It is unrelated to the client and attempts to load an unavailable challenge asset.
