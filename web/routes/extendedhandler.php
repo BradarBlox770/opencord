@@ -132,6 +132,30 @@ return static function (router $router): void {
         ];
         response::json($result);
     });
+    $router->post('/api/v9/read-states/ack-bulk', static function (): void {
+        $user = authentication::requireUser();
+        $body = response::body();
+        $entries = $body['read_states'] ?? $body['entries'] ?? [];
+        if (!is_array($entries) || count($entries) > 100) response::json(['message' => 'read_states must contain at most 100 entries', 'code' => 50035], 400);
+        global $db;
+        $updated = [];
+        foreach ($entries as $entry) {
+            if (!is_array($entry) || empty($entry['channel_id']) || !preg_match('/^[0-9]{1,20}$/', (string)$entry['channel_id'])) {
+                response::json(['message' => 'Invalid read state entry', 'code' => 50035], 400);
+            }
+            $channel = DiscordSerializer::requireChannel((string)$entry['channel_id'], $user);
+            $messageId = isset($entry['message_id']) ? (string)$entry['message_id'] : (isset($entry['last_message_id']) ? (string)$entry['last_message_id'] : null);
+            if ($messageId !== null && !preg_match('/^[0-9]{1,20}$/', $messageId)) response::json(['message' => 'Invalid read-state message id', 'code' => 50035], 400);
+            if ($messageId !== null && !$db->table('messages')->where('id', $messageId)->where('channel_id', $channel->id)->first()) response::notFound();
+            $existing = $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->first();
+            $values = ['last_message_id' => $messageId, 'mention_count' => 0];
+            if ($existing) $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update($values);
+            else $db->table('channel_read_states')->insert(['user_id' => $user->id, 'channel_id' => $channel->id] + $values);
+            $updated[] = ['channel_id' => (string)$channel->id, 'last_message_id' => $messageId];
+        }
+        response::json(['read_states' => $updated]);
+    });
+
     $router->post('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
         $user = authentication::requireUser(); global $db;
         $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); $body = response::body();
