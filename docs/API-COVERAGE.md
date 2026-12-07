@@ -2,7 +2,7 @@
 
 Generated from the current PHP route registrations. This is a route-level inventory, not a claim of complete Discord parity. A route is only considered functionally complete after request validation, authorization, persistence, response shape, and real-time side effects have been verified.
 
-**Registered PHP routes: 172.**
+**Registered PHP routes: 199.**
 
 ## Client-contract verification
 
@@ -14,6 +14,11 @@ The supplied client snapshot was inspected, including the main web bundle and fa
 - `PUT /api/v9/channels/{channel_id}/messages/pins/{message_id}`
 - `DELETE /api/v9/channels/{channel_id}/messages/pins/{message_id}`
 - `POST /api/v9/channels/{channel_id}/pins/ack`
+- `GET /api/v9/channels/{channel_id}/messages/{message_id}`
+- `GET /api/v9/channels/{channel_id}/threads/search` and `POST /api/v9/channels/{channel_id}/post-data`
+- Forum tag operations under `/api/v9/channels/{channel_id}/tags`
+- `GET /api/v9/channels/{channel_id}/application-commands/search`
+- `PUT /api/v9/channels/{channel_id}/voice-status`
 
 The original client also contains attachment upload negotiation and additional Gateway opcodes. Those are tracked as gaps below, not falsely marked complete.
 
@@ -39,6 +44,7 @@ The original client also contains attachment upload negotiation and additional G
 - `POST /api/v9/users/@me/channels/bulk-leave`
 - `GET /api/v9/gateway`
 - `POST /api/v9/channels/{channel_id}/attachments`
+- `DELETE /api/v9/attachments/{attachment_id}`
 - `GET /api/v9/guilds/{guild_id}/channels`
 - `POST /api/v9/guilds/{guild_id}/channels`
 - `PATCH /api/v9/channels/{channel_id}`
@@ -106,6 +112,8 @@ The original client also contains attachment upload negotiation and additional G
 - `PUT /api/v9/channels/{channel_id}/pins/{message_id}`
 - `DELETE /api/v9/channels/{channel_id}/pins/{message_id}`
 - `POST /api/v9/channels/{channel_id}/typing`
+- `PUT /api/v9/channels/{channel_id}/pins/ack`
+- `DELETE /api/v9/channels/{channel_id}/pins/ack`
 - `PUT /api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me`
 - `DELETE /api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me`
 - `DELETE /api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}`
@@ -135,6 +143,20 @@ The original client also contains attachment upload negotiation and additional G
 - `GET /api/v9/users/@me/mentions`
 - `DELETE /api/v9/users/@me/mentions/{message_id}`
 - `GET /api/v9/channels/{channel_id}/messages/search`
+- `GET /api/v9/channels/{channel_id}/threads/search`
+- `POST /api/v9/channels/{channel_id}/post-data`
+- `GET /api/v9/channels/{channel_id}/tags`
+- `POST /api/v9/channels/{channel_id}/tags`
+- `PUT /api/v9/channels/{channel_id}/tags/{tag_id}`
+- `DELETE /api/v9/channels/{channel_id}/tags/{tag_id}`
+- `PUT /api/v9/channels/{channel_id}/tags/{tag_id}/position`
+- `PATCH /api/v9/channels/{channel_id}/thread-members/@me/settings`
+- `POST /api/v9/channels/{channel_id}/thread-members/{user_id}`
+- `GET /api/v9/channels/{channel_id}/application-commands/search`
+- `PUT /api/v9/channels/{channel_id}/voice-status`
+- `GET /api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}`
+- `PATCH /api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}`
+- `GET /api/v9/soundboard-default-sounds`
 - `GET /api/v9/channels/{channel_id}/threads`
 - `POST /api/v9/channels/{channel_id}/threads`
 - `POST /api/v9/channels/{channel_id}/messages/{message_id}/threads`
@@ -208,12 +230,12 @@ The original client also contains attachment upload negotiation and additional G
 
 ## Known compatibility gaps
 
-- Attachment deletion, object-existence verification after direct S3 upload, and orphaned-object cleanup. Upload negotiation and message attachment association now use S3-compatible presigned PUT URLs; configure bucket CORS to allow PUT from the web-client origin and set `S3_PUBLIC_URL` to a readable media base URL.
-- Full guild message search filters, pagination cursors, and search-tab endpoints. The current guild search supports a bounded content query and visible-channel filtering.
-- Full Gateway opcode coverage, including lazy guild/member subscriptions, channel resync, recent-message requests, forum unread requests, and command/soundboard metadata requests.
-- Complete forum post data, thread search, forum tags, and every archived-thread pagination mode.
-- Full application command discovery and interaction execution. Guild command storage and management routes do not constitute complete interactions support.
-- Voice/RTC, calls, screen sharing, and stream transport.
+- Scheduled object-store orphan cleanup is not yet included. Attachment negotiation, HEAD verification of completed uploads, message association, and explicit deletion are implemented for configured S3-compatible storage; expired pending uploads are cleaned when another upload negotiation occurs. Configure bucket CORS to allow PUT from the web-client origin and set `S3_PUBLIC_URL` to a readable media base URL.
+- Search-tab persistence and exact global `total_results` semantics remain incomplete. Guild and channel message search now support content, author, mention, pinned, content-type filters, before/after cursors, sorting, and channel visibility filtering, but has-filters use a bounded candidate window.
+- Full Gateway opcode coverage, including lazy guild/member subscriptions, channel resync, recent-message requests, and forum unread requests. Soundboard request opcode 31 and channel-info request opcode 43 are implemented against the local database.
+- Advanced forum post workflows (for example, all forum-specific filtering, auto-archive behavior and every client pagination edge case) still need live-client verification. Basic forum starter messages, persisted tags/applied tags, post-data, thread search, and before/after archived-thread cursors are implemented.
+- Full bot application command discovery and interaction execution. OpenCord now exposes its locally stored guild-command search index, but does not implement bot-token/application registration, command callbacks, or the `/interactions` execution pipeline.
+- Voice/RTC media transport, calls, screen sharing, and stream transport. Voice channel status and voice-start metadata are persisted and exposed through REST/Gateway metadata, but that is not an audio relay.
 - Complete advanced permission, moderation, audit-log, and onboarding parity.
 
 ## Explicit exclusions
@@ -222,7 +244,8 @@ Billing, subscriptions, payment sources, checkout, Nitro purchases, Orbs, quests
 
 ## Verification status
 
-- GitHub Actions runs PHP syntax checks for backend PHP files.
+- GitHub Actions runs PHP syntax checks for backend PHP files (including the cURL extension used by S3 verification/deletion).
 - GitHub Actions runs Gateway unit tests with `npm test`.
-- Database regression tests cover owner-only guild discovery, friend/incoming relationship bootstrap, and presence audience filtering.
+- Database regression tests cover owner-only guild discovery, friend/incoming relationship bootstrap, presence audience filtering, soundboard serialization, channel-info field filtering, and voice start-time persistence.
+- Gateway tests cover soundboard and channel-info opcodes plus message metadata updates.
 - The workflow does not provision MariaDB, so SQL behavior and migrations still require integration testing against the target MariaDB version.
