@@ -601,6 +601,13 @@ export class OpenCordDatabase {
       mention_roles: [...new Set([...String(row.content ?? '').matchAll(/<@&([0-9]{1,20})>/g)].map((match) => match[1]))],
       mention_everyone: /@(everyone|here)\b/i.test(String(row.content ?? '')),
       attachments: attachmentsByMessage.get(String(row.id)) ?? [],
+      embeds: parseJson(row.embeds_json) ?? [],
+      components: parseJson(row.components_json) ?? [],
+      sticker_items: parseJson(row.sticker_items_json) ?? [],
+      message_reference: parseJson(row.message_reference_json),
+      allowed_mentions: parseJson(row.allowed_mentions_json),
+      flags: Number(row.flags ?? 0),
+      message_type: Number(row.message_type ?? 0),
       poll: pollsByMessage.get(String(row.id)) ?? null,
     }));
   }
