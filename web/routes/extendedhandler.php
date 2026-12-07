@@ -297,10 +297,12 @@ return static function (router $router): void {
     };
     $canManageThread = static function (object $thread, object $user): bool {
         if ((string)($thread->thread_owner_id ?? '') === (string)$user->id) return true;
-        if ($thread->guild_id === null) return false;
+        if ($thread->guild_id === null || $thread->parent_id === null) return false;
         global $db;
-        $member = $db->table('guild_members')->where('guild_id', $thread->guild_id)->where('user_id', $user->id)->first();
-        return $member && Community::hasPermission($member, 17179869184);
+        $parent = $db->table('channels')->where('id', $thread->parent_id)->where('guild_id', $thread->guild_id)->first();
+        if (!$parent) return false;
+        $permissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        return ($permissions & 17179869184) === 17179869184 || ($permissions & 8) === 8;
     };
     $archiveCursor = static function (object $query, string $direction, string $cursor): void {
         $cursor = trim($cursor);
@@ -327,9 +329,9 @@ return static function (router $router): void {
         $threads = [];
         $ids = [];
         foreach ($rows as $row) {
-            if ((int)$row->type === 12 && !$db->table('thread_members')->where('channel_id', $row->id)->where('user_id', $user->id)->first()
-                && !(($parent->guild_id !== null) && Community::hasPermission(Community::requireMembership((string)$parent->guild_id, $user)[1], 17179869184))) {
-                continue;
+            if ((int)$row->type === 12 && !$db->table('thread_members')->where('channel_id', $row->id)->where('user_id', $user->id)->first()) {
+                $parentPermissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+                if (($parentPermissions & 17179869184) !== 17179869184 && ($parentPermissions & 8) !== 8) continue;
             }
             $threads[] = DiscordSerializer::channel($row);
             $ids[] = (string)$row->id;
@@ -598,13 +600,35 @@ return static function (router $router): void {
 
     $router->put('/api/v9/channels/{channel_id}/thread-members/@me', static function (array $p) use ($requireChannel, $queue): void {
         $user = authentication::requireUser();
-        $thread = $requireChannel($p['channel_id'], $user);
-        if ($thread->parent_id === null) response::notFound();
         global $db;
+        $thread = $db->table('channels')->where('id', $p['channel_id'])->first();
+        if (!$thread || $thread->parent_id === null || $thread->guild_id === null) response::notFound();
+        $parent = $requireChannel((string)$thread->parent_id, $user);
+        $member = Community::requireMembership((string)$thread->guild_id, $user)[1];
+        $permissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        $canManage = ($permissions & 17179869184) === 17179869184 || ($permissions & 8) === 8
+            || (string)($thread->thread_owner_id ?? '') === (string)$user->id;
         $existing = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->first();
+        if (!$existing && (int)$thread->type === 12 && !(bool)$thread->invitable && !$canManage) {
+            response::json(['message' => 'This private thread is not accepting members', 'code' => 50013], 403);
+        }
         if (!$existing) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $user->id]);
         $queue([(string)$user->id], 'THREAD_MEMBERS_UPDATE', ['id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id, 'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(), 'added_members' => [['user_id' => (string)$user->id]]]);
         http_response_code(204); exit;
+    });
+
+    $router->patch('/api/v9/channels/{channel_id}/thread-members/@me/settings', static function (array $p) use ($requireChannel): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        global $db;
+        $membership = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->first();
+        if (!$membership) response::notFound();
+        $body = response::body();
+        if (!array_key_exists('flags', $body) || !preg_match('/^[0-9]{1,10}$/', (string)$body['flags'])) response::json(['message' => 'A valid thread member flags value is required', 'code' => 50035], 400);
+        $flags = (int)$body['flags'];
+        $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->update(['flags' => $flags]);
+        response::json(['id' => (string)$thread->id, 'user_id' => (string)$user->id, 'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$membership->joined_at)), 'flags' => $flags]);
     });
 
     $router->delete('/api/v9/channels/{channel_id}/thread-members/@me', static function (array $p) use ($requireChannel, $queue): void {
