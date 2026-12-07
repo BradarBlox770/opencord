@@ -24,7 +24,7 @@ class QueryPool {
     if (sql.includes('SELECT DISTINCT visible_user_id')) {
       return [[{ visible_user_id: '101' }, { visible_user_id: '102' }]];
     }
-    if (sql.includes('FROM guild_members AS gm\n') && sql.includes('UNION')) {
+    if (sql.includes('FROM guild_members AS gm') && sql.includes('UNION')) {
       return [[{ guild_id: '200' }, { guild_id: '201' }]];
     }
     throw new Error(`Unexpected SQL: ${sql}`);
