@@ -26,3 +26,10 @@ CREATE TABLE IF NOT EXISTS channel_forum_tags (
   UNIQUE KEY uq_channel_forum_tag_name (channel_id, name),
   KEY idx_channel_forum_tags_channel_position (channel_id, position, id)
 ) ENGINE=InnoDB;
+
+
+-- Voice-channel metadata is persisted so REQUEST_CHANNEL_INFO can answer
+-- from the same source of truth used by the REST API.
+ALTER TABLE channels
+  ADD COLUMN IF NOT EXISTS voice_status VARCHAR(500) NULL,
+  ADD COLUMN IF NOT EXISTS voice_start_time DATETIME NULL;
