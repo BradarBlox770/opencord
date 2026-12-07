@@ -10,13 +10,19 @@ The supplied client snapshot was inspected, including the main web bundle and fa
 
 - `GET /api/v9/guilds/{guild_id}/messages/search` for guild-scoped message search, with visible-channel filtering and channel-grouped results
 - `GET /api/v9/guilds/{guild_id}/bans/search` with `query`, `user_ids`, and `limit` filters
+- `GET /api/v9/guilds/{guild_id}/bans/{user_id}` and `GET /api/v9/guilds/{guild_id}/roles/{role_id}`
 - `GET /api/v9/channels/{channel_id}/messages/pins`
 - `PUT /api/v9/channels/{channel_id}/messages/pins/{message_id}`
 - `DELETE /api/v9/channels/{channel_id}/messages/pins/{message_id}`
 - `POST /api/v9/channels/{channel_id}/pins/ack`
 - `GET /api/v9/channels/{channel_id}/messages/{message_id}`
+- `PATCH /api/v9/guilds/{guild_id}/channels` for batch channel/category ordering
 - `GET /api/v9/channels/{channel_id}/threads/search` and `POST /api/v9/channels/{channel_id}/post-data`
 - Forum tag operations under `/api/v9/channels/{channel_id}/tags`
+- `GET /api/v9/guilds/{guild_id}/basic` and `GET /api/v9/guilds/{guild_id}/emojis/{emoji_id}`
+- `GET /api/v9/channels/{channel_id}/polls/{message_id}/answers/@me`
+- `GET`, `PATCH`, and `DELETE /api/v9/channels/{channel_id}/messages/ack`
+- `PUT` and `DELETE /api/v9/channels/{channel_id}/pins/ack`
 - `GET /api/v9/channels/{channel_id}/application-commands/search`
 - `PUT /api/v9/channels/{channel_id}/voice-status`
 
