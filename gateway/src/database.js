@@ -446,6 +446,47 @@ export class OpenCordDatabase {
     return rows.map((row) => String(row.user_id));
   }
 
+  async getGuildSoundboardSounds(guildId) {
+    const [rows] = await this.pool.execute(
+      'SELECT id, name, volume, emoji_id, emoji_name, creator_id FROM guild_soundboard_sounds WHERE guild_id = ? ORDER BY id ASC',
+      [String(guildId)],
+    );
+    return rows.map((row) => ({
+      sound_id: String(row.id),
+      name: String(row.name),
+      volume: Number(row.volume ?? 1),
+      emoji_id: row.emoji_id == null ? null : String(row.emoji_id),
+      emoji_name: row.emoji_name ?? null,
+      guild_id: String(guildId),
+      available: true,
+      user: row.creator_id == null ? null : { id: String(row.creator_id) },
+    }));
+  }
+
+  async getChannelInfo(guildId, channelIds, fields = []) {
+    const ids = Array.isArray(channelIds)
+      ? [...new Set(channelIds.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    if (!ids.length) return [];
+    const allowed = new Set(['status', 'voice_start_time']);
+    const requested = new Set(Array.isArray(fields) ? fields.filter((field) => allowed.has(field)) : []);
+    const [rows] = await this.pool.execute(
+      'SELECT id, voice_status, voice_start_time FROM channels WHERE guild_id = ? AND id IN (' + ids.map(() => '?').join(',') + ') AND type IN (2, 13)',
+      [String(guildId), ...ids],
+    );
+    return rows.map((row) => {
+      const result = { id: String(row.id) };
+      if (requested.has('status')) result.status = row.voice_status ?? null;
+      if (requested.has('voice_start_time')) {
+        result.voice_start_time = row.voice_start_time
+          ? Math.floor(new Date(row.voice_start_time).getTime() / 1000)
+          : null;
+      }
+      return result;
+    });
+  }
+
+
   async getGuildIds(userId) {
     // Include ownership as a source of membership. Older imports and external
     // database edits can leave the owner row missing from guild_members; READY
