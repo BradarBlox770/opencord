@@ -15,13 +15,13 @@ OpenCord is a local-first PHP/MariaDB private-host backend foundation paired wit
 - PHP 8.2+
 - MariaDB 10.5+
 - Composer
-- PHP extensions: PDO MySQL (`pdo_mysql`), OpenSSL, JSON, and mbstring
+- PHP extensions: PDO MySQL (`pdo_mysql`), cURL (`curl`), OpenSSL, JSON, and mbstring
 
 ## Setup
 
 1. Create a MariaDB database and user.
 2. For a new database, import `migrations/schema.sql`.
-3. For an existing database, apply every migration that has not already been applied, in numeric order: `002_chat_features.sql` through `008_attachment_uploads.sql`. Do not re-run a migration that has already been applied. Fresh databases can import `migrations/schema.sql` instead.
+3. For an existing database, apply every migration that has not already been applied, in numeric order: `002_chat_features.sql` through `009_forum_thread_compatibility.sql`. Do not re-run a migration that has already been applied. Fresh databases can import `migrations/schema.sql` instead.
 4. Run `composer install` if dependencies are not already present.
 5. Copy `.env.example` to `.env`.
 6. Set `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, and a long random `APP_KEY`.
@@ -40,17 +40,17 @@ The hashed client bundles live in the project-level `assets/` directory. `public
 
 ## HTTP API coverage
 
-The current backend registers **172 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
+The current backend registers **199 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
 The route inventory is maintained in [`../docs/API-COVERAGE.md`](../docs/API-COVERAGE.md). It lists every registered method/path and separates client-observed contracts from known gaps. Important original-client contracts now include guild-scoped message search, ban search, the `/messages/pins` route family, and pin acknowledgement.
 
-A registered route is not automatically a complete implementation. Some response filters, pagination modes, binary upload flows, Gateway opcodes, and private client behaviors remain partial or unimplemented. The original bundled client negotiates attachment uploads through `POST /api/v9/channels/{channel_id}/attachments`. OpenCord now issues S3-compatible presigned PUT URLs and associates completed upload descriptors with created messages. Configure `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_PUBLIC_URL`; the bucket CORS policy must allow PUT from the web-client origin. Attachment deletion and orphaned-object cleanup remain incomplete.
+A registered route is not automatically a complete implementation. Some response filters, pagination modes, binary upload flows, Gateway opcodes, and private client behaviors remain partial or unimplemented. The original bundled client negotiates attachment uploads through `POST /api/v9/channels/{channel_id}/attachments`. OpenCord now issues S3-compatible presigned PUT URLs and associates completed upload descriptors with created messages. Configure `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_PUBLIC_URL`; the bucket CORS policy must allow PUT from the web-client origin. Completed message attachments are checked against S3-compatible object storage before association, can be deleted through the attachment API, and their stored object keys are retained for cleanup. Expired pending uploads are cleaned opportunistically when a new attachment negotiation is requested; a scheduled orphan sweeper is still recommended for production.
 
 Billing, subscriptions, payment sources, checkout, Nitro purchases, Orbs, quests, and related purchase/reward systems are explicitly out of scope. Nitro status is manually managed in the `users` table with `is_nitro`, `nitro`, and `nitro_since`.
 
 ## Gateway and real-time events
 
-The client is configured to connect to the separate Node.js Gateway. Configure `GATEWAY_URL` in `.env` to the Gateway's public URL (for example `ws://127.0.0.1:3001/gateway` for local development), then run the service described in `../gateway/README.md`. The Gateway implements HELLO/IDENTIFY/READY, heartbeat, RESUME, presence propagation (including activities from Presence Update payloads), friend-presence catch-up on login, multi-device status aggregation, guild membership polling with `GUILD_CREATE`/`GUILD_DELETE`, guild member chunks, and polling-based `MESSAGE_CREATE`, `MESSAGE_UPDATE`, and `MESSAGE_DELETE` dispatches. The PHP backend and Gateway must share the same database. Voice/RTC, the local desktop RPC-over-IPC server, Activity subscription/join metadata endpoints, and many other Gateway event families are not implemented as complete subsystems.
+The client is configured to connect to the separate Node.js Gateway. Configure `GATEWAY_URL` in `.env` to the Gateway's public URL (for example `ws://127.0.0.1:3001/gateway` for local development), then run the service described in `../gateway/README.md`. The Gateway implements HELLO/IDENTIFY/READY, heartbeat, RESUME, presence propagation (including activities from Presence Update payloads), friend-presence catch-up on login, multi-device status aggregation, guild membership polling with `GUILD_CREATE`/`GUILD_DELETE`, guild member chunks, and polling-based `MESSAGE_CREATE`, `MESSAGE_UPDATE`, and `MESSAGE_DELETE` dispatches. The PHP backend and Gateway must share the same database. The Gateway handles soundboard request opcode 31 and voice channel info opcode 43 using persisted guild/channel data. It still does not implement voice/RTC media transport, the local desktop RPC-over-IPC server, Activity subscription/join metadata, or every lazy-loading and resynchronization event used by the web client.
 
 ## Storage and cryptographic keys
 
@@ -83,11 +83,12 @@ Run `migrations/005_reactions_gateway_events.sql` after migrations 003 and 004 o
 
 ## Extended Discord client resources
 
-After migrations `003`, `004`, and `005`, apply `migrations/006_client_api_features.sql`. Apply `007_advanced_user_profiles.sql` and `008_attachment_uploads.sql` afterward on existing installations. Fresh installations using `migrations/schema.sql` already include all current tables.
-This migration adds persistent notes, read states, mentions, message attachments/embeds,
+After migrations `003`, `004`, and `005`, apply `migrations/006_client_api_features.sql`. Apply `007_advanced_user_profiles.sql`, `008_attachment_uploads.sql`, and `009_forum_thread_compatibility.sql` afterward on existing installations. Fresh installations using `migrations/schema.sql` already include all current tables.
+Migrations 006–009 add persistent notes, read states, mentions, message attachments/embeds,
 threads, polls, scheduled messages/events, emojis, stickers, webhooks, audit logs,
-auto-moderation rules, onboarding, stage instances, soundboard entries, and guild
-application-command records. These are real persisted resources, not placeholder
+auto-moderation rules, onboarding, stage instances, soundboard entries, guild
+application-command records, forum tags/defaults, thread-applied tags, attachment object keys,
+and voice-channel status/start-time metadata. These are real persisted resources, not placeholder
 responses. Unsupported Discord infrastructure such as external voice RTC relays and
 third-party OAuth providers is not emulated by these endpoints.
 
