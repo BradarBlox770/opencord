@@ -426,6 +426,15 @@ return static function (router $router): void {
         response::json($roleData, 201);
     });
 
+    $router->get('/api/v9/guilds/{guild_id}/roles/{role_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        Community::requireMembership((string)$params['guild_id'], $user);
+        global $db;
+        $role = $db->table('guild_roles')->where('guild_id', $params['guild_id'])->where('id', $params['role_id'])->first();
+        if (!$role) response::notFound();
+        response::json(Community::role($role));
+    });
+
     $router->patch('/api/v9/guilds/{guild_id}/roles/{role_id}', static function (array $params): void {
         $user = authentication::requireUser();
         [, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
@@ -662,6 +671,18 @@ return static function (router $router): void {
             if ($target) $result[] = ['reason' => $row->reason, 'user' => authentication::serializeUser($target)];
         }
         response::json($result);
+    });
+
+    $router->get('/api/v9/guilds/{guild_id}/bans/{user_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        [, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        Community::requirePermission($membership, 4);
+        global $db;
+        $ban = $db->table('guild_bans')->where('guild_id', $params['guild_id'])->where('user_id', $params['user_id'])->first();
+        if (!$ban) response::notFound();
+        $target = $db->table('users')->where('id', $params['user_id'])->first();
+        if (!$target) response::notFound();
+        response::json(['reason' => $ban->reason, 'user' => authentication::serializeUser($target)]);
     });
 
     // The original client uses this search route for the ban management view.
