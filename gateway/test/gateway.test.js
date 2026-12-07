@@ -49,6 +49,7 @@ class MemoryRepository {
   async getGatewayEvents(afterId) { return this.events.filter((event) => BigInt(event.id) > BigInt(afterId)); }
   async getGuildMemberIds(guildId) { return guildId === '200' ? ['100'] : []; }
   async isVoiceChannel(guildId, channelId) { return guildId === '200' && channelId === '301'; }
+  async canConnectVoiceChannel(guildId, channelId, userId) { return this.voiceAllowed !== false && guildId === '200' && channelId === '301' && userId === '100'; }
   async getGuildSoundboardSounds(guildId) {
     return guildId === '200' ? [{
       sound_id: '710', name: 'OpenCord sound', volume: 0.75,
@@ -438,4 +439,31 @@ test('REQUEST_CHANNEL_INFO returns only requested voice channel fields', async (
   assert.deepEqual(packet.d.channels, [{
     id: '301', status: 'In a meeting', voice_start_time: 1796644800,
   }]);
+});
+
+
+test('Gateway rejects voice joins when the user lacks CONNECT permission', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  fixture.repository.voiceAllowed = false;
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+  socket.receive({ op: 4, d: { guild_id: '200', channel_id: '301' } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(socket.sent.map(parseFrame).some((packet) => packet.t === 'VOICE_STATE_UPDATE'), false);
+});
+
+test('Gateway ignores stale-session voice disconnects', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+  fixture.repository.setVoiceState = async () => ({ applied: false });
+  socket.receive({ op: 4, d: { guild_id: '200', channel_id: null } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(socket.sent.map(parseFrame).some((packet) => packet.t === 'VOICE_STATE_UPDATE'), false);
 });
