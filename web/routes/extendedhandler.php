@@ -1312,6 +1312,49 @@ return static function (router $router): void {
         else { $db->table('guild_application_commands')->insert(['guild_id' => $p['guild_id'], 'application_id' => $p['application_id'], 'name' => $name] + $values); $existing = $db->table('guild_application_commands')->where('guild_id', $p['guild_id'])->where('application_id', $p['application_id'])->where('name', $name)->first(); }
         response::json(['id' => (string)$existing->id, 'application_id' => (string)$p['application_id'], 'guild_id' => (string)$p['guild_id'], 'name' => $name, 'description' => $desc, 'options' => $b['options'] ?? [], 'type' => (int)($b['type'] ?? 1), 'default_member_permissions' => $values['default_member_permissions'], 'dm_permission' => (bool)$values['dm_permission'], 'nsfw' => (bool)$values['nsfw'], 'version' => $values['version']], $existing ? 200 : 201);
     });
+    $router->get('/api/v9/channels/{channel_id}/application-commands/search', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $commands = [];
+        if ($channel->guild_id !== null) {
+            Community::requireMembership((string)$channel->guild_id, $user);
+            $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
+            $query = $db->table('guild_application_commands')->where('guild_id', $channel->guild_id);
+            $search = trim((string)($_GET['query'] ?? $_GET['name'] ?? ''));
+            if ($search !== '') {
+                if (mb_strlen($search) > 100) response::json(['message' => 'Command search query is too long', 'code' => 50035], 400);
+                $needle = '%' . addcslashes($search, '%_\\') . '%';
+                $query->where('name', 'LIKE', $needle);
+            }
+            if (!empty($_GET['application_id']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['application_id'])) {
+                $query->where('application_id', (string)$_GET['application_id']);
+            }
+            foreach ($query->orderBy('name', 'asc')->limit($limit)->get() as $row) {
+                $commands[] = [
+                    'id' => (string)$row->id,
+                    'application_id' => (string)$row->application_id,
+                    'guild_id' => (string)$row->guild_id,
+                    'name' => (string)$row->name,
+                    'description' => (string)$row->description,
+                    'options' => $json($row->options_json),
+                    'type' => (int)$row->type,
+                    'default_member_permissions' => $row->default_member_permissions,
+                    'dm_permission' => (bool)$row->dm_permission,
+                    'nsfw' => (bool)$row->nsfw,
+                    'version' => (string)$row->version,
+                ];
+            }
+        }
+        response::json([
+            'application_commands' => $commands,
+            'applications' => [],
+            'users' => [],
+            'integrations' => [],
+            'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+        ]);
+    });
+
     $router->delete('/api/v9/applications/{application_id}/guilds/{guild_id}/commands/{command_id}', static function (array $p) use ($requireGuildPermission): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db;
         $db->table('guild_application_commands')->where('id', $p['command_id'])->where('application_id', $p['application_id'])->where('guild_id', $p['guild_id'])->delete(); http_response_code(204); exit;
