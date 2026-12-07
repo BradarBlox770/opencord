@@ -357,7 +357,7 @@ return static function (router $router): void {
                 'components_json' => $components ? json_encode($components, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
                 'flags' => (int)($starter['flags'] ?? 0),
                 'message_reference_json' => !empty($starter['message_reference']) ? json_encode($starter['message_reference']) : null,
-                'sticker_items_json' => isset($starter['sticker_ids']) && is_array($starter['sticker_ids']) ? json_encode(array_map(static fn ($id): array => ['id' => (string)$id, 'name' => null, 'format_type' => null])) : null,
+                'sticker_items_json' => isset($starter['sticker_ids']) && is_array($starter['sticker_ids']) ? json_encode(array_map(static fn ($id): array => ['id' => (string)$id, 'name' => null, 'format_type' => null], $starter['sticker_ids'])) : null,
                 'allowed_mentions_json' => !empty($starter['allowed_mentions']) && is_array($starter['allowed_mentions']) ? json_encode($starter['allowed_mentions']) : null,
                 'created_at' => date('Y-m-d H:i:s'),
             ]);
