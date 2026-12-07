@@ -440,6 +440,89 @@ export class OpenCordDatabase {
     return rows.length > 0;
   }
 
+  async canConnectVoiceChannel(guildId, channelId, userId) {
+    const guild = String(guildId);
+    const user = String(userId);
+    const channel = String(channelId);
+    const [membershipRows] = await this.pool.execute(
+      'SELECT is_owner, permissions FROM guild_members WHERE guild_id = ? AND user_id = ? LIMIT 1',
+      [guild, user],
+    );
+    const membership = membershipRows[0];
+    if (!membership) return false;
+    let permissions = BigInt(String(membership.permissions ?? '0'));
+    if (Boolean(membership.is_owner) || (permissions & 8n) === 8n) return true;
+
+    const [memberRoleRows] = await this.pool.execute(
+      'SELECT role_id FROM guild_member_roles WHERE guild_id = ? AND user_id = ?',
+      [guild, user],
+    );
+    const roleIds = [...new Set([guild, ...memberRoleRows.map((row) => String(row.role_id))])];
+    if (roleIds.length) {
+      const [roleRows] = await this.pool.execute(
+        'SELECT id, permissions FROM guild_roles WHERE guild_id = ? AND id IN (' + roleIds.map(() => '?').join(',') + ')',
+        [guild, ...roleIds],
+      );
+      for (const role of roleRows) permissions |= BigInt(String(role.permissions ?? '0'));
+    }
+    if ((permissions & 8n) === 8n) return true;
+
+    const [channelRows] = await this.pool.execute(
+      'SELECT id, parent_id FROM channels WHERE id = ? AND guild_id = ? AND type IN (2, 13) LIMIT 1',
+      [channel, guild],
+    );
+    const target = channelRows[0];
+    if (!target) return false;
+
+    const permissionChannelIds = [String(target.id)];
+    if (target.parent_id != null) {
+      const [parentRows] = await this.pool.execute(
+        'SELECT id FROM channels WHERE id = ? AND guild_id = ? AND type = 4 LIMIT 1',
+        [String(target.parent_id), guild],
+      );
+      if (parentRows.length) permissionChannelIds.unshift(String(parentRows[0].id));
+    }
+    const [overwriteRows] = await this.pool.execute(
+      'SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites WHERE channel_id IN (' + permissionChannelIds.map(() => '?').join(',') + ')',
+      permissionChannelIds,
+    );
+    const overwritesByChannel = new Map();
+    for (const row of overwriteRows) {
+      const key = String(row.channel_id);
+      const list = overwritesByChannel.get(key) ?? [];
+      list.push({
+        targetId: String(row.target_id),
+        targetType: Number(row.target_type),
+        allow: BigInt(String(row.allow_permissions ?? '0')),
+        deny: BigInt(String(row.deny_permissions ?? '0')),
+      });
+      overwritesByChannel.set(key, list);
+    }
+
+    for (const permissionChannelId of permissionChannelIds) {
+      const entries = overwritesByChannel.get(permissionChannelId) ?? [];
+      const everyone = entries.find((entry) => entry.targetType === 0 && entry.targetId === guild);
+      if (everyone) permissions = (permissions | everyone.allow) & ~everyone.deny;
+
+      let roleAllow = 0n;
+      let roleDeny = 0n;
+      for (const entry of entries) {
+        if (entry.targetType === 0 && entry.targetId !== guild && roleIds.includes(entry.targetId)) {
+          roleAllow |= entry.allow;
+          roleDeny |= entry.deny;
+        }
+      }
+      permissions = (permissions | roleAllow) & ~roleDeny;
+
+      const memberOverwrite = entries.find((entry) => entry.targetType === 1 && entry.targetId === user);
+      if (memberOverwrite) permissions = (permissions | memberOverwrite.allow) & ~memberOverwrite.deny;
+    }
+
+    const viewChannel = (permissions & 1024n) === 1024n;
+    const connect = (permissions & 1048576n) === 1048576n;
+    return viewChannel && connect;
+  }
+
   async setVoiceState({ guildId, channelId, userId, sessionId, selfDeaf = false, selfMute = false, selfVideo = false, selfStream = false }) {
     const guild = String(guildId);
     const user = String(userId);
@@ -450,6 +533,10 @@ export class OpenCordDatabase {
     const previousChannelId = existing[0]?.channel_id == null ? null : String(existing[0].channel_id);
 
     if (channelId == null) {
+      // A stale device must not clear a newer device's voice state.
+      if (!existing[0] || String(existing[0].session_id) !== String(sessionId)) {
+        return { previousChannelId, channelId: null, applied: false };
+      }
       await this.pool.execute(
         'DELETE FROM gateway_voice_states WHERE guild_id = ? AND user_id = ? AND session_id = ?',
         [guild, user, String(sessionId)],
@@ -466,7 +553,7 @@ export class OpenCordDatabase {
           );
         }
       }
-      return { previousChannelId, channelId: null };
+      return { previousChannelId, channelId: null, applied: true };
     }
 
     const targetChannelId = String(channelId);
@@ -492,7 +579,7 @@ export class OpenCordDatabase {
       'UPDATE channels SET voice_start_time = COALESCE(voice_start_time, NOW()) WHERE id = ? AND guild_id = ?',
       [targetChannelId, guild],
     );
-    return { previousChannelId, channelId: targetChannelId };
+    return { previousChannelId, channelId: targetChannelId, applied: true };
   }
 
   async clearVoiceSession(sessionId) {
