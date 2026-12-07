@@ -1,17 +1,21 @@
 # OpenCord API compatibility inventory
 
-This inventory is generated from the route registrations in the current PHP backend. It is a route-level inventory, not a claim of complete Discord parity. A registered route is only considered functionally complete after its request validation, authorization, persistence, response shape, and real-time side effects have been verified.
+Generated from the current PHP route registrations. This is a route-level inventory, not a claim of complete Discord parity. A route is only considered functionally complete after request validation, authorization, persistence, response shape, and real-time side effects have been verified.
 
-**Current registered PHP routes: 170.**
+**Registered PHP routes: 171.**
 
 ## Client-contract verification
 
-The supplied client snapshot was inspected, including the main web bundle and its fast-connect bundle. Confirmed route contracts include:
+The supplied client snapshot was inspected, including the main web bundle and fast-connect bundle. Confirmed client route contracts implemented in this update include:
 
-- Guild-scoped message search: `GET /api/v9/guilds/{guild_id}/messages/search`
-- Guild ban search: `GET /api/v9/guilds/{guild_id}/bans/search`, including the `query`, `user_ids`, and `limit` query parameters
-- Pinned messages: `GET /api/v9/channels/{channel_id}/messages/pins`, `PUT` and `DELETE /api/v9/channels/{channel_id}/messages/pins/{message_id}`
-- Thread and forum route families, message acknowledgements, typing, reactions, and channel attachment upload negotiation are present in the client route constants. Unsupported contracts are not treated as implemented merely because the client references them.
+- `GET /api/v9/guilds/{guild_id}/messages/search` for guild-scoped message search, with visible-channel filtering and channel-grouped results
+- `GET /api/v9/guilds/{guild_id}/bans/search` with `query`, `user_ids`, and `limit` filters
+- `GET /api/v9/channels/{channel_id}/messages/pins`
+- `PUT /api/v9/channels/{channel_id}/messages/pins/{message_id}`
+- `DELETE /api/v9/channels/{channel_id}/messages/pins/{message_id}`
+- `POST /api/v9/channels/{channel_id}/pins/ack`
+
+The original client also contains attachment upload negotiation and additional Gateway opcodes. Those are tracked as gaps below, not falsely marked complete.
 
 ## Registered backend routes
 
@@ -110,6 +114,7 @@ The supplied client snapshot was inspected, including the main web bundle and it
 - `GET /api/v9/channels/{channel_id}/messages/pins`
 - `PUT /api/v9/channels/{channel_id}/messages/pins/{message_id}`
 - `DELETE /api/v9/channels/{channel_id}/messages/pins/{message_id}`
+- `POST /api/v9/channels/{channel_id}/pins/ack`
 - `GET /api/v9/guilds/{guild_id}/messages/search`
 
 ### `web/routes/extendedhandler.php`
@@ -202,23 +207,21 @@ The supplied client snapshot was inspected, including the main web bundle and it
 
 ## Known compatibility gaps
 
-These client-observed features still require complete implementation and end-to-end verification:
-
-- Message attachment upload negotiation, binary upload handling, deletion, and attachment association during message creation. The client expects an upload URL and uploaded filename before it sends the message.
-- Full guild message search filters, pagination cursors, result grouping, and search tabs. The current guild search supports a bounded content query and visible-channel filtering.
+- Message attachment upload negotiation, binary upload handling, deletion, and attachment association during message creation. The client requests an upload URL and uploaded filename before sending the message.
+- Full guild message search filters, pagination cursors, and search-tab endpoints. The current guild search supports a bounded content query and visible-channel filtering.
 - Full Gateway opcode coverage, including lazy guild/member subscriptions, channel resync, recent-message requests, forum unread requests, and command/soundboard metadata requests.
 - Complete forum post data, thread search, forum tags, and every archived-thread pagination mode.
-- Full application command discovery and interaction execution. Existing guild command storage and management routes do not constitute complete interactions support.
+- Full application command discovery and interaction execution. Guild command storage and management routes do not constitute complete interactions support.
 - Voice/RTC, calls, screen sharing, and stream transport.
 - Complete advanced permission, moderation, audit-log, and onboarding parity.
 
 ## Explicit exclusions
 
-Billing, subscriptions, payment sources, Nitro checkout, Orbs, quests, and related purchase/reward systems are intentionally excluded from OpenCord's backend scope. Nitro status is operator-managed in the `users` table, using `is_nitro`, `nitro`, and `nitro_since`.
+Billing, subscriptions, payment sources, checkout, Nitro purchases, Orbs, quests, and related purchase/reward systems are intentionally excluded. Nitro status is operator-managed in the `users` table using `is_nitro`, `nitro`, and `nitro_since`.
 
 ## Verification status
 
-- PHP syntax lint runs for backend PHP files in GitHub Actions.
-- Gateway unit tests run with `npm test`.
+- GitHub Actions runs PHP syntax checks for backend PHP files.
+- GitHub Actions runs Gateway unit tests with `npm test`.
 - Database regression tests cover owner-only guild discovery, friend/incoming relationship bootstrap, and presence audience filtering.
-- No production MariaDB instance is available to this workflow, so SQL behavior and migrations still require integration testing against the target MariaDB version.
+- The workflow does not provision MariaDB, so SQL behavior and migrations still require integration testing against the target MariaDB version.
