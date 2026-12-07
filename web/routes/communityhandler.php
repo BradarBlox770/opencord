@@ -359,6 +359,23 @@ return static function (router $router): void {
         response::json($memberPayload);
     });
 
+    $router->delete('/api/v9/guilds/{guild_id}/members/@me', static function (array $params) use ($queueGuildEvent): void {
+        $user = authentication::requireUser();
+        [$guild, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        if ((bool)$membership->is_owner || (string)$guild->owner_id === (string)$user->id) {
+            response::json(['message' => 'The guild owner cannot leave without transferring ownership', 'code' => 50013], 403);
+        }
+        global $db;
+        $db->table('guild_member_roles')->where('guild_id', $guild->id)->where('user_id', $user->id)->delete();
+        $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $user->id)->delete();
+        $db->table('guilds')->where('id', $guild->id)->update(['member_count' => max(1, (int)$guild->member_count - 1)]);
+        $queueGuildEvent((string)$guild->id, 'GUILD_MEMBER_REMOVE', [
+            'guild_id' => (string)$guild->id,
+            'user' => authentication::serializeUser($user),
+        ]);
+        http_response_code(204); exit;
+    });
+
     $router->delete('/api/v9/guilds/{guild_id}/members/{user_id}', static function (array $params): void {
         $user = authentication::requireUser();
         [$guild, $actorMembership] = Community::requireMembership((string)$params['guild_id'], $user);
