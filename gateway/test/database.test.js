@@ -17,9 +17,11 @@ class QueryPool {
     if (sql.includes('FROM guild_soundboard_sounds')) {
       return [[{ id: '700', name: 'Bell', volume: '0.75', emoji_id: null, emoji_name: '🔔', creator_id: '100' }]];
     }
-    if (sql.includes('SELECT id, voice_status, UNIX_TIMESTAMP(voice_start_time)')) {
-      return [[{ id: '301', voice_status: 'Meeting', voice_start_time_unix: 1796637600 }]];
-    }
+    if (sql.includes('SELECT is_owner, permissions FROM guild_members')) return [[{ is_owner: 0, permissions: '1024' }]];
+    if (sql.includes('FROM guild_member_roles AS gmr')) return [[]];
+    if (sql.includes('SELECT role_id FROM guild_member_roles WHERE guild_id')) return [[]];
+    if (sql.includes('SELECT id, parent_id, voice_status, UNIX_TIMESTAMP(voice_start_time)')) return [[{ id: '301', parent_id: null, voice_status: 'Meeting', voice_start_time_unix: 1796637600 }]];
+    if (sql.includes('SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites')) return [[]];
     if (sql.includes('SELECT channel_id, session_id FROM gateway_voice_states')) return [[]];
     if (sql.includes('INSERT INTO gateway_voice_states')) return [{ affectedRows: 1 }];
     if (sql.includes('UPDATE channels SET voice_start_time = COALESCE')) return [{ affectedRows: 1 }];
@@ -104,13 +106,13 @@ test('soundboard repository serializes persisted guild sounds without leaking st
 test('channel info repository limits fields to requested voice metadata', async () => {
   const pool = new QueryPool();
   const database = new OpenCordDatabase(pool);
-  const rows = await database.getChannelInfo('200', ['301', 'invalid', '302'], ['status', 'voice_start_time', 'email']);
+  const rows = await database.getChannelInfo('200', ['301', 'invalid', '302'], ['status', 'voice_start_time', 'email'], '100');
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0], {
     id: '301', status: 'Meeting', voice_start_time: 1796637600,
   });
   assert.match(pool.calls[0].sql, /type IN \(2, 13\)/);
-  assert.deepEqual(pool.calls[0].params, ['200', '301', '302']);
+  assert.deepEqual(pool.calls.find((call) => call.sql.includes('type IN (2, 13)')).params, ['200', '301', '302']);
 });
 
 test('voice join creates a start timestamp without replacing an existing timestamp', async () => {
