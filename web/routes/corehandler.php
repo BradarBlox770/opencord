@@ -336,6 +336,35 @@ return static function (router $router): void {
         http_response_code(204); exit;
     });
 
+    $router->post('/api/v9/channels/{channel_id}/pins/ack', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $latestPin = $db->table('messages')
+            ->where('channel_id', $channel->id)
+            ->where('pinned', 1)
+            ->orderBy('pinned_at', 'desc')
+            ->first();
+        $lastPinTimestamp = $latestPin && $latestPin->pinned_at
+            ? gmdate('Y-m-d H:i:s', strtotime((string)$latestPin->pinned_at . ' UTC'))
+            : null;
+        $readState = $db->table('read_states')
+            ->where('user_id', $user->id)
+            ->where('channel_id', $channel->id)
+            ->first();
+        if ($readState) {
+            $db->table('read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update(['last_pin_timestamp' => $lastPinTimestamp]);
+        } else {
+            $db->table('read_states')->insert([
+                'user_id' => $user->id,
+                'channel_id' => $channel->id,
+                'last_message_id' => null,
+                'last_pin_timestamp' => $lastPinTimestamp,
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
     // The original client searches at guild scope, not only channel scope.
     // Group results by channel as expected by the Discord search response.
     $router->get('/api/v9/guilds/{guild_id}/messages/search', static function (array $params): void {
