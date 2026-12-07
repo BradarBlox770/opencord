@@ -35,7 +35,7 @@ final class S3Storage
             $canonicalPath = $prefix . '/' . rawurlencode($bucket) . '/' . self::encodeKey($key);
             $publicPath = $canonicalPath;
         } else {
-            $host = rawurlencode($bucket) . '.' . $host;
+            $host = $bucket . '.' . $host;
             $canonicalPath = $prefix . '/' . self::encodeKey($key);
             $publicPath = $canonicalPath;
         }
