@@ -153,3 +153,6 @@ opencord-gateway/
 ├── package.json
 └── README.md
 ```
+
+
+Voice safety: voice joins require effective `VIEW_CHANNEL` and `CONNECT` permissions, including category/channel overwrites. A stale device disconnect cannot clear a newer device's voice state.
