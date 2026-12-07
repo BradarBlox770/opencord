@@ -489,12 +489,19 @@ export class OpenCordGateway {
     const guildId = String(data.guild_id);
     const channelId = data.channel_id == null ? null : String(data.channel_id);
     if (!(await this.repository.isGuildMember(session.userId, guildId))) return;
-    if (channelId && !(await this.repository.isVoiceChannel(guildId, channelId))) return;
+    if (channelId) {
+      if (typeof this.repository.canConnectVoiceChannel === 'function') {
+        if (!(await this.repository.canConnectVoiceChannel(guildId, channelId, session.userId))) return;
+      } else if (!(await this.repository.isVoiceChannel(guildId, channelId))) {
+        return;
+      }
+    }
 
     let guildStates = this.voiceStates.get(guildId);
     if (!guildStates) this.voiceStates.set(guildId, guildStates = new Map());
     if (typeof this.repository.setVoiceState === 'function') {
-      await this.repository.setVoiceState({ guildId, channelId, userId: session.userId, sessionId: session.id, selfDeaf: Boolean(data.self_deaf), selfMute: Boolean(data.self_mute), selfVideo: Boolean(data.self_video), selfStream: Boolean(data.self_stream) });
+      const result = await this.repository.setVoiceState({ guildId, channelId, userId: session.userId, sessionId: session.id, selfDeaf: Boolean(data.self_deaf), selfMute: Boolean(data.self_mute), selfVideo: Boolean(data.self_video), selfStream: Boolean(data.self_stream) });
+      if (result && result.applied === false) return;
     }
     if (channelId === null) guildStates.delete(session.userId);
     else guildStates.set(session.userId, {
