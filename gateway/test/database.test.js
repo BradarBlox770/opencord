@@ -69,5 +69,5 @@ test('Gateway member prefix search escapes SQL LIKE wildcards', async () => {
   const database = new OpenCordDatabase(pool);
   await database.getGuildMembers('200', 20, { query: 'ed%' });
   assert.match(pool.calls[0].sql, /u\.username LIKE \?/);
-  assert.equal(pool.calls[0].params[1], 'ed\\\\%%');
+  assert.equal(pool.calls[0].params[1], 'ed\\%%');
 });
