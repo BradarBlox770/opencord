@@ -614,6 +614,33 @@ return static function (router $router): void {
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
         }
+        if ($channel->guild_id !== null && in_array((int)$channel->type, [15, 16], true)) {
+            if (array_key_exists('default_auto_archive_duration', $body)) {
+                $duration = (int)$body['default_auto_archive_duration'];
+                if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid default auto archive duration', 'code' => 50035], 400);
+                $updates['default_auto_archive_duration'] = $duration;
+            }
+            if (array_key_exists('default_reaction_emoji', $body)) {
+                $emoji = $body['default_reaction_emoji'];
+                if ($emoji !== null && (!is_array($emoji) || (empty($emoji['emoji_id']) && empty($emoji['emoji_name'])))) response::json(['message' => 'Invalid default reaction emoji', 'code' => 50035], 400);
+                $updates['default_reaction_emoji_json'] = $emoji === null ? null : json_encode($emoji, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            }
+            if (array_key_exists('default_forum_layout', $body)) {
+                $layout = (int)$body['default_forum_layout'];
+                if (!in_array($layout, [0, 1, 2], true)) response::json(['message' => 'Invalid forum layout', 'code' => 50035], 400);
+                $updates['default_forum_layout'] = $layout;
+            }
+            if (array_key_exists('default_sort_order', $body)) {
+                $sortOrder = $body['default_sort_order'] === null ? null : (int)$body['default_sort_order'];
+                if ($sortOrder !== null && !in_array($sortOrder, [0, 1], true)) response::json(['message' => 'Invalid forum sort order', 'code' => 50035], 400);
+                $updates['default_sort_order'] = $sortOrder;
+            }
+            if (array_key_exists('default_tag_setting', $body)) {
+                $setting = (string)$body['default_tag_setting'];
+                if (!in_array($setting, ['match_some', 'match_exactly'], true)) response::json(['message' => 'Invalid default tag setting', 'code' => 50035], 400);
+                $updates['default_tag_setting'] = $setting;
+            }
+        }
         if ($channel->parent_id !== null) {
             if (array_key_exists('archived', $body)) {
                 $updates['archived'] = !empty($body['archived']) ? 1 : 0;
