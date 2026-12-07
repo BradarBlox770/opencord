@@ -25,7 +25,19 @@ final class router
                 $pattern .= preg_quote($part, '#');
             }
         }
-        $this->routes[$method][] = ['pattern' => '#^' . $pattern . '$#D', 'handler' => $handler];
+        $literalPath = preg_replace('/\{[a-zA-Z_][a-zA-Z0-9_]*\*?\}/', '', $path) ?? $path;
+        $this->routes[$method][] = [
+            'pattern' => '#^' . $pattern . '$#D',
+            'handler' => $handler,
+            'specificity' => strlen($literalPath),
+            'path_length' => strlen($path),
+        ];
+        // Fixed path segments must win over equivalent parameterized routes.
+        // For example, /messages/search must not be captured by /messages/{id}.
+        usort($this->routes[$method], static function (array $left, array $right): int {
+            return ($right['specificity'] <=> $left['specificity'])
+                ?: ($right['path_length'] <=> $left['path_length']);
+        });
     }
 
     public function dispatch(): void
