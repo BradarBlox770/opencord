@@ -649,6 +649,7 @@ return static function (router $router): void {
             if (!$target) response::json(['message' => 'Permission overwrite target not found in this server', 'code' => 50035], 400);
             $key = $targetType . ':' . $targetId;
             if (isset($overwrites[$key])) response::json(['message' => 'Duplicate permission overwrite target', 'code' => 50035], 400);
+            \opencord\Community::requirePermissionBitfieldWithinAuthority((string)$guild->id, $membership, $allow);
             $overwrites[$key] = ['target_id' => $targetId, 'target_type' => $targetType, 'allow_permissions' => $allow, 'deny_permissions' => $deny];
         }
 
@@ -848,6 +849,11 @@ return static function (router $router): void {
                 || $isThreadOwner
             );
             if (!$canManage) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            if ($overwriteInputs !== null) {
+                foreach ($overwriteInputs as $overwrite) {
+                    \opencord\Community::requirePermissionBitfieldWithinAuthority((string)$channel->guild_id, $membership, (string)$overwrite['allow_permissions']);
+                }
+            }
         } elseif ((int)$channel->type !== 3) {
             response::json(['message' => 'Direct message channels cannot be renamed', 'code' => 50013], 403);
         }
