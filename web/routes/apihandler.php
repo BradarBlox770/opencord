@@ -884,6 +884,10 @@ return static function (router $router): void {
         if ((string)$message->author_id !== (string)$user->id) {
             response::json(['message' => 'You can only delete your own messages', 'code' => 50013], 403);
         }
+        $db->table('message_attachments')->where('message_id', $message->id)->delete();
+        $db->table('message_mentions')->where('message_id', $message->id)->delete();
+        $db->table('message_polls')->where('message_id', $message->id)->delete();
+        $db->table('message_poll_votes')->where('message_id', $message->id)->delete();
         $db->table('messages')->where('id', $message->id)->delete();
         if ((string)$channel->last_message_id === (string)$message->id) {
             $previous = $db->table('messages')->where('channel_id', $channel->id)->orderBy('id', 'desc')->first();
@@ -909,6 +913,7 @@ return static function (router $router): void {
             response::json(['message' => 'files must contain between 1 and 10 upload descriptors', 'code' => 50035], 400);
         }
         global $db;
+        $db->table('pending_uploads')->where('expires_at', '<', date('Y-m-d H:i:s'))->delete();
         $uploads = [];
         foreach (array_values($files) as $index => $file) {
             if (!is_array($file)) response::json(['message' => 'Invalid attachment descriptor', 'code' => 50035], 400);
