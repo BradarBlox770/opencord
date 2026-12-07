@@ -5,6 +5,7 @@ import { OpenCordDatabase } from '../src/database.js';
 class QueryPool {
   calls = [];
   permissionOverwrites = [];
+  voiceStateRow = null;
 
   async execute(sql, params) {
     this.calls.push({ sql, params });
@@ -22,8 +23,10 @@ class QueryPool {
     if (sql.includes('FROM guild_member_roles AS gmr')) return [[]];
     if (sql.includes('SELECT role_id FROM guild_member_roles WHERE guild_id')) return [[]];
     if (sql.includes('SELECT id, parent_id, voice_status, UNIX_TIMESTAMP(voice_start_time)')) return [[{ id: '301', parent_id: null, voice_status: 'Meeting', voice_start_time_unix: 1796637600 }]];
+    if (sql.includes('SELECT id, permissions FROM guild_roles')) return [[]];
+    if (sql.includes('SELECT id, parent_id FROM channels WHERE id = ? AND guild_id = ? AND type IN (2, 13)')) return [[{ id: '301', parent_id: null }]];
     if (sql.includes('SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites')) return [this.permissionOverwrites];
-    if (sql.includes('SELECT channel_id, session_id FROM gateway_voice_states')) return [[]];
+    if (sql.includes('SELECT channel_id, session_id FROM gateway_voice_states')) return [this.voiceStateRow ? [this.voiceStateRow] : []];
     if (sql.includes('INSERT INTO gateway_voice_states')) return [{ affectedRows: 1 }];
     if (sql.includes('UPDATE channels SET voice_start_time = COALESCE')) return [{ affectedRows: 1 }];
     if (sql.includes('SELECT user_id, role_id FROM guild_member_roles')) return [[]];
@@ -138,4 +141,42 @@ test('channel info hides voice channel metadata when VIEW_CHANNEL is denied', as
   const database = new OpenCordDatabase(pool);
   const rows = await database.getChannelInfo('200', ['301'], ['status'], '100');
   assert.deepEqual(rows, []);
+});
+
+
+test('voice connection requires both VIEW_CHANNEL and CONNECT', async () => {
+  const pool = new QueryPool();
+  const database = new OpenCordDatabase(pool);
+  assert.equal(await database.canConnectVoiceChannel('200', '301', '100'), false);
+});
+
+test('voice channel overwrites can explicitly deny CONNECT', async () => {
+  const pool = new QueryPool();
+  pool.permissionOverwrites = [{
+    channel_id: '301', target_id: '200', target_type: 0,
+    allow_permissions: '0', deny_permissions: '1048576',
+  }];
+  // The base membership permissions include VIEW_CHANNEL and CONNECT.
+  pool.execute = async function(sql, params) {
+    this.calls.push({ sql, params });
+    if (sql.includes('SELECT is_owner, permissions FROM guild_members')) return [[{ is_owner: 0, permissions: '1049600' }]];
+    if (sql.includes('SELECT role_id FROM guild_member_roles')) return [[]];
+    if (sql.includes('SELECT id, permissions FROM guild_roles')) return [[]];
+    if (sql.includes('SELECT id, parent_id FROM channels WHERE id = ? AND guild_id = ? AND type IN (2, 13)')) return [[{ id: '301', parent_id: null }]];
+    if (sql.includes('SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites')) return [this.permissionOverwrites];
+    throw new Error('Unexpected SQL: ' + sql);
+  };
+  const database = new OpenCordDatabase(pool);
+  assert.equal(await database.canConnectVoiceChannel('200', '301', '100'), false);
+});
+
+test('a stale voice session cannot disconnect the current device session', async () => {
+  const pool = new QueryPool();
+  pool.voiceStateRow = { channel_id: '301', session_id: 'current-session' };
+  const database = new OpenCordDatabase(pool);
+  const result = await database.setVoiceState({
+    guildId: '200', channelId: null, userId: '100', sessionId: 'old-session',
+  });
+  assert.equal(result.applied, false);
+  assert.equal(pool.calls.some((call) => call.sql.startsWith('DELETE FROM gateway_voice_states')), false);
 });
