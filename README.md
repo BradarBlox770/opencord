@@ -5,18 +5,18 @@ OpenCord is a Discord-compatible private-host project built around the supplied 
 ## Project layout
 
 - `web/`: PHP 8.2 backend, original web client, API routes, database migrations, and media storage.
-- `gateway/`: Node.js Gateway service for sessions, presence, guild/member bootstrap, resume, activity propagation, friend-presence catch-up, multi-device presence, guild membership synchronization, and real-time message dispatches.
+- `gateway/`: Node.js Gateway service for sessions, presence, guild/member bootstrap, resume, activity propagation, friend-presence catch-up, multi-device presence, guild membership synchronization, soundboard requests, voice channel metadata requests, and real-time message dispatches.
 - `docs/API-COVERAGE.md`: route inventory, client-bundle observations, implemented compatibility contracts, and known gaps.
 
 ## Backend coverage
 
-The backend currently registers 172 PHP API routes across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
+The backend currently registers 199 PHP API routes across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
 Route registration is not the same as complete API parity. The compatibility inventory distinguishes implemented behavior from partial contracts and unimplemented client features. The original client bundles were inspected to verify important route shapes, including guild-scoped message search, ban search, message pins, and attachment upload negotiation.
 
 ## Gateway coverage
 
-The Gateway implements JSON and zlib-stream transports, identify/resume, heartbeat handling, READY/GUILD_CREATE bootstrap, relationship bootstrap, presence and activity updates, voice-state updates, member requests, message dispatches, and synchronization of guild membership changes. It does not yet implement every opcode or every event used by the original client. See the compatibility inventory for the outstanding opcode and event families.
+The Gateway implements JSON and zlib-stream transports, identify/resume, heartbeat handling, READY/GUILD_CREATE bootstrap, relationship bootstrap, presence and activity updates, voice-state updates, member requests, message dispatches, and synchronization of guild membership changes. It does not yet implement every opcode or every event used by the original client. Voice metadata is not a substitute for an RTC media relay. See the compatibility inventory for the outstanding opcode and event families.
 
 ## Explicit scope exclusions
 
