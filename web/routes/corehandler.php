@@ -270,4 +270,112 @@ return static function (router $router): void {
         }
         response::json($users);
     });
+
+    // Exact route aliases used by the supplied Web client. The older /pins
+    // routes remain available for clients built against the earlier API shape.
+    $router->get('/api/v9/channels/{channel_id}/messages/pins', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $rows = $db->table('messages')->where('channel_id', $channel->id)->where('pinned', 1)->orderBy('pinned_at', 'desc')->limit(250)->get();
+        $messages = [];
+        foreach ($rows as $row) {
+            $message = DiscordSerializer::message($row, (string)$user->id);
+            if ($message !== null) $messages[] = $message;
+        }
+        response::json($messages);
+    });
+
+    $router->put('/api/v9/channels/{channel_id}/messages/pins/{message_id}', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $membership = $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $user->id)->first();
+            if (!$membership || (!Community::hasPermission($membership, 8192) && !Community::hasPermission($membership, 8))) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        if (!(bool)$message->pinned) {
+            $existingPins = $db->table('messages')->where('channel_id', $channel->id)->where('pinned', 1)->get();
+            if (count($existingPins) >= 250) response::json(['message' => 'Maximum number of pinned messages reached', 'code' => 30003], 400);
+            $db->table('messages')->where('id', $message->id)->update(['pinned' => 1, 'pinned_at' => gmdate('Y-m-d H:i:s')]);
+            $queueEvent($channelAudience($channel), 'CHANNEL_PINS_UPDATE', [
+                'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+                'channel_id' => (string)$channel->id,
+                'last_pin_timestamp' => gmdate('Y-m-d\\TH:i:s.000\\Z'),
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/messages/pins/{message_id}', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $membership = $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $user->id)->first();
+            if (!$membership || (!Community::hasPermission($membership, 8192) && !Community::hasPermission($membership, 8))) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        if ((bool)$message->pinned) {
+            $db->table('messages')->where('id', $message->id)->update(['pinned' => 0, 'pinned_at' => null]);
+            $latestPin = $db->table('messages')->where('channel_id', $channel->id)->where('pinned', 1)->orderBy('pinned_at', 'desc')->first();
+            $lastPinTimestamp = $latestPin && $latestPin->pinned_at ? gmdate('Y-m-d\\TH:i:s.000\\Z', strtotime((string)$latestPin->pinned_at . ' UTC')) : null;
+            $queueEvent($channelAudience($channel), 'CHANNEL_PINS_UPDATE', [
+                'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+                'channel_id' => (string)$channel->id,
+                'last_pin_timestamp' => $lastPinTimestamp,
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
+    // The original client searches at guild scope, not only channel scope.
+    // Group results by channel as expected by the Discord search response.
+    $router->get('/api/v9/guilds/{guild_id}/messages/search', static function (array $params): void {
+        $user = authentication::requireUser();
+        [$guild] = Community::requireMembership((string)$params['guild_id'], $user);
+        $queryText = trim((string)($_GET['content'] ?? $_GET['q'] ?? ''));
+        if ($queryText === '' || mb_strlen($queryText) > 200) {
+            response::json(['message' => 'A valid search query is required', 'code' => 50035], 400);
+        }
+
+        global $db;
+        $visibleChannelIds = [];
+        $channels = $db->table('channels')->where('guild_id', $guild->id)->get();
+        foreach ($channels as $channel) {
+            if (DiscordSerializer::canAccessChannel($channel, $user)) {
+                $visibleChannelIds[] = (string)$channel->id;
+            }
+        }
+        if (!$visibleChannelIds) {
+            response::json(['messages' => [], 'total_results' => 0, 'analytics_id' => null]);
+        }
+
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
+        $rows = $db->table('messages')
+            ->where('guild_id', $guild->id)
+            ->whereIn('channel_id', $visibleChannelIds)
+            ->where('content', 'LIKE', '%' . addcslashes($queryText, '%_\\\\') . '%')
+            ->orderBy('id', 'desc')
+            ->limit($limit)
+            ->get();
+
+        $groups = [];
+        foreach ($rows as $row) {
+            $serialized = DiscordSerializer::message($row, (string)$user->id);
+            if ($serialized !== null) $groups[(string)$row->channel_id][] = $serialized;
+        }
+        response::json([
+            'messages' => array_values($groups),
+            'total_results' => count($rows),
+            'analytics_id' => null,
+        ]);
+    });
 };
