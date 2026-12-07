@@ -441,9 +441,22 @@ export class OpenCordDatabase {
   }
 
   async getGuildIds(userId) {
+    // Include ownership as a source of membership. Older imports and external
+    // database edits can leave the owner row missing from guild_members; READY
+    // repairs it, but this query must also let already-connected sessions
+    // discover the guild so pollGuildMemberships can emit GUILD_CREATE.
     const [rows] = await this.pool.execute(
-      'SELECT guild_id FROM guild_members WHERE user_id = ? ORDER BY guild_id ASC',
-      [userId],
+      `SELECT guild_id FROM (
+         SELECT gm.guild_id AS guild_id
+         FROM guild_members AS gm
+         WHERE gm.user_id = ?
+         UNION
+         SELECT g.id AS guild_id
+         FROM guilds AS g
+         WHERE g.owner_id = ?
+       ) AS memberships
+       ORDER BY guild_id ASC`,
+      [userId, userId],
     );
     return rows.map((row) => String(row.guild_id));
   }
@@ -498,15 +511,20 @@ export class OpenCordDatabase {
     const [rows] = await this.pool.execute(
       `SELECT DISTINCT visible_user_id FROM (
          SELECT gm2.user_id AS visible_user_id
-         FROM guild_members gm1
-         INNER JOIN guild_members gm2 ON gm2.guild_id = gm1.guild_id
+         FROM guild_members AS gm1
+         INNER JOIN guild_members AS gm2 ON gm2.guild_id = gm1.guild_id
          WHERE gm1.user_id = ?
          UNION
-         SELECT target_id AS visible_user_id FROM relationships WHERE user_id = ?
+         SELECT target_id AS visible_user_id
+         FROM relationships
+         WHERE user_id = ? AND type = 1
          UNION
-         SELECT user_id AS visible_user_id FROM relationships WHERE target_id = ?
-       ) AS audience`,
-      [userId, userId, userId],
+         SELECT user_id AS visible_user_id
+         FROM relationships
+         WHERE target_id = ? AND type = 1
+       ) AS audience
+       WHERE visible_user_id <> ?`,
+      [userId, userId, userId, userId],
     );
     return rows.map((row) => String(row.visible_user_id));
   }
