@@ -28,6 +28,26 @@ function asId(value) {
   return value == null ? null : String(value);
 }
 
+function messageFingerprint(row) {
+  return JSON.stringify({
+    content: row.content ?? '',
+    edited_at: row.edited_at ?? null,
+    pinned: Boolean(row.pinned),
+    flags: Number(row.flags ?? 0),
+    message_type: Number(row.message_type ?? 0),
+    message_reference: row.message_reference ?? null,
+    embeds: row.embeds ?? [],
+    components: row.components ?? [],
+    sticker_items: row.sticker_items ?? [],
+    allowed_mentions: row.allowed_mentions ?? null,
+    attachments: row.attachments ?? [],
+    mentions: row.mentions ?? [],
+    mention_roles: row.mention_roles ?? [],
+    mention_everyone: Boolean(row.mention_everyone),
+    poll: row.poll ?? null,
+  });
+}
+
 
 function serializeGatewayMessage(row) {
   return {
@@ -577,9 +597,7 @@ export class OpenCordGateway {
           if (BigInt(row.id) > this.maxKnownMessageId) {
             await this.publishMessage('MESSAGE_CREATE', row);
           }
-        } else if (previous.content !== row.content
-          || String(previous.edited_at ?? '') !== String(row.edited_at ?? '')
-          || Boolean(previous.pinned) !== Boolean(row.pinned)) {
+        } else if (messageFingerprint(previous) !== messageFingerprint(row)) {
           await this.publishMessage('MESSAGE_UPDATE', row);
         }
       }
