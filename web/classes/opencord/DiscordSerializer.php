@@ -345,14 +345,15 @@ final class DiscordSerializer
                 ->where('user_id', $user->id)
                 ->first();
             if (!$membership) return false;
+            $permissions = self::effectiveChannelPermissions($channel, $user);
             if (!empty($channel->parent_id) && (int)$channel->type === 12) {
                 $threadMember = $db->table('thread_members')
                     ->where('channel_id', $channel->id)
                     ->where('user_id', $user->id)
                     ->first();
-                if (!$threadMember && !Community::hasPermission($membership, 17179869184)) return false;
+                $canManageThreads = ($permissions & 17179869184) === 17179869184 || ($permissions & 8) === 8;
+                if (!$threadMember && !$canManageThreads) return false;
             }
-            $permissions = self::effectiveChannelPermissions($channel, $user);
             return ($permissions & 1024) === 1024 || ($permissions & 8) === 8;
         }
 
