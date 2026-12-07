@@ -557,7 +557,7 @@ return static function (router $router): void {
         $body = response::body();
         $name = trim((string)($body['name'] ?? ''));
         $type = (int)($body['type'] ?? 0);
-        if (!preg_match('/^[a-z0-9_-]{1,100}$/i', $name) || !in_array($type, [0, 2, 4, 5], true)) {
+        if (!preg_match('/^[a-z0-9_-]{1,100}$/i', $name) || !in_array($type, [0, 2, 4, 5, 15, 16], true)) {
             response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
         }
 
@@ -577,6 +577,11 @@ return static function (router $router): void {
             'position' => (int)($body['position'] ?? 0),
             'name' => $name,
             'topic' => isset($body['topic']) ? mb_substr((string)$body['topic'], 0, 1024) : null,
+            'default_auto_archive_duration' => in_array($type, [15, 16], true) ? max(60, min(10080, (int)($body['default_auto_archive_duration'] ?? 1440))) : null,
+            'default_forum_layout' => in_array($type, [15, 16], true) ? max(0, min(2, (int)($body['default_forum_layout'] ?? 0))) : null,
+            'default_sort_order' => in_array($type, [15, 16], true) && isset($body['default_sort_order']) ? max(0, min(1, (int)$body['default_sort_order'])) : null,
+            'default_tag_setting' => in_array($type, [15, 16], true) && ($body['default_tag_setting'] ?? '') === 'match_exactly' ? 'match_exactly' : 'match_some',
+            'flags' => max(0, (int)($body['flags'] ?? 0)),
             'created_at' => date('Y-m-d H:i:s')
         ]);
         $channel = $channelId ? $db->table('channels')->where('id', $channelId)->first() : null;
@@ -809,6 +814,14 @@ return static function (router $router): void {
                 if (!$pending || (string)$pending->client_id !== (string)($attachment['id'] ?? '')) {
                     response::json(['message' => 'Attachment upload is invalid or expired', 'code' => 50035], 400);
                 }
+                try {
+                    if (!S3Storage::objectExists((string)$pending->object_key, (int)$pending->file_size)) {
+                        response::json(['message' => 'Attachment upload is missing or has an unexpected size', 'code' => 50035], 400);
+                    }
+                } catch (Throwable $error) {
+                    error_log('OpenCord attachment verification failed: ' . $error->getMessage());
+                    response::json(['message' => 'Could not verify the uploaded attachment', 'code' => 0], 503);
+                }
                 $attachmentUploads[] = ['pending' => $pending, 'description' => isset($attachment['description']) ? mb_substr((string)$attachment['description'], 0, 1024) : null];
             }
         }
@@ -841,6 +854,7 @@ return static function (router $router): void {
                 'size' => (int)$pending->file_size,
                 'url' => (string)$pending->public_url,
                 'proxy_url' => (string)$pending->public_url,
+                'object_key' => (string)$pending->object_key,
             ]);
             $db->table('pending_uploads')->where('id', $pending->id)->delete();
         }
@@ -922,6 +936,17 @@ return static function (router $router): void {
         if ((string)$message->author_id !== (string)$user->id) {
             response::json(['message' => 'You can only delete your own messages', 'code' => 50013], 403);
         }
+        $attachments = $db->table('message_attachments')->where('message_id', $message->id)->get();
+        foreach ($attachments as $attachment) {
+            if (!empty($attachment->object_key)) {
+                try {
+                    S3Storage::deleteObject((string)$attachment->object_key);
+                } catch (Throwable $error) {
+                    error_log('OpenCord message attachment deletion failed: ' . $error->getMessage());
+                    response::json(['message' => 'Could not remove message attachment storage', 'code' => 0], 503);
+                }
+            }
+        }
         $db->table('message_attachments')->where('message_id', $message->id)->delete();
         $db->table('message_mentions')->where('message_id', $message->id)->delete();
         $db->table('message_polls')->where('message_id', $message->id)->delete();
@@ -951,7 +976,15 @@ return static function (router $router): void {
             response::json(['message' => 'files must contain between 1 and 10 upload descriptors', 'code' => 50035], 400);
         }
         global $db;
-        $db->table('pending_uploads')->where('expires_at', '<', date('Y-m-d H:i:s'))->delete();
+        $expiredUploads = $db->table('pending_uploads')->where('expires_at', '<', date('Y-m-d H:i:s'))->get();
+        foreach ($expiredUploads as $expired) {
+            try {
+                S3Storage::deleteObject((string)$expired->object_key);
+                $db->table('pending_uploads')->where('id', $expired->id)->delete();
+            } catch (Throwable $error) {
+                error_log('OpenCord expired upload cleanup failed: ' . $error->getMessage());
+            }
+        }
         $uploads = [];
         foreach (array_values($files) as $index => $file) {
             if (!is_array($file)) response::json(['message' => 'Invalid attachment descriptor', 'code' => 50035], 400);
@@ -986,5 +1019,30 @@ return static function (router $router): void {
             $uploads[] = ['id' => $clientId, 'upload_url' => $signed['url'], 'upload_filename' => $key];
         }
         response::json(['attachments' => $uploads]);
+    });
+    $router->delete('/api/v9/attachments/{attachment_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        global $db;
+        $attachment = $db->table('message_attachments')->where('id', $params['attachment_id'])->first();
+        if (!$attachment) response::notFound();
+        $message = $db->table('messages')->where('id', $attachment->message_id)->first();
+        if (!$message) response::notFound();
+        $channel = DiscordSerializer::requireChannel((string)$message->channel_id, $user);
+        if ((string)$message->author_id !== (string)$user->id) {
+            $permissions = DiscordSerializer::effectiveChannelPermissions($channel, $user);
+            if (($permissions & 8192) !== 8192 && ($permissions & 8) !== 8) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        if (!empty($attachment->object_key)) {
+            try {
+                S3Storage::deleteObject((string)$attachment->object_key);
+            } catch (Throwable $error) {
+                error_log('OpenCord attachment deletion failed: ' . $error->getMessage());
+                response::json(['message' => 'Could not remove attachment storage', 'code' => 0], 503);
+            }
+        }
+        $db->table('message_attachments')->where('id', $attachment->id)->delete();
+        http_response_code(204); exit;
     });
 };
