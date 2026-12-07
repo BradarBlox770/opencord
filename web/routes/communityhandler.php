@@ -664,6 +664,48 @@ return static function (router $router): void {
         response::json($result);
     });
 
+    // The original client uses this search route for the ban management view.
+    $router->get('/api/v9/guilds/{guild_id}/bans/search', static function (array $params): void {
+        $user = authentication::requireUser();
+        [, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        Community::requirePermission($membership, 4);
+        global $db;
+
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 10)));
+        $userIds = $_GET['user_ids'] ?? [];
+        if (is_string($userIds)) {
+            $userIds = preg_split('/[;,]/', $userIds, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        }
+        if (!is_array($userIds)) $userIds = [];
+        $userIds = array_values(array_unique(array_filter(array_map('strval', $userIds), static fn (string $id): bool => ctype_digit($id))));
+
+        $queryText = trim((string)($_GET['query'] ?? ''));
+        if (!$userIds && $queryText !== '') {
+            if (mb_strlen($queryText) > 64) response::json(['message' => 'Search query is too long', 'code' => 50035], 400);
+            $needle = '%' . addcslashes($queryText, '%_\\\\') . '%';
+            $matchedUsers = $db->table('users')
+                ->where('username', 'LIKE', $needle)
+                ->get();
+            $matchedGlobalNames = $db->table('users')
+                ->where('global_name', 'LIKE', $needle)
+                ->get();
+            foreach (array_merge($matchedUsers, $matchedGlobalNames) as $matched) {
+                $userIds[] = (string)$matched->id;
+            }
+            $userIds = array_values(array_unique($userIds));
+        }
+
+        $bansQuery = $db->table('guild_bans')->where('guild_id', $params['guild_id']);
+        if ($userIds) $bansQuery->whereIn('user_id', $userIds);
+        $rows = $bansQuery->orderBy('created_at', 'desc')->limit($limit)->get();
+        $result = [];
+        foreach ($rows as $row) {
+            $target = $db->table('users')->where('id', $row->user_id)->where('disabled', 0)->first();
+            if ($target) $result[] = ['reason' => $row->reason, 'user' => authentication::serializeUser($target)];
+        }
+        response::json($result);
+    });
+
     $router->put('/api/v9/guilds/{guild_id}/bans/{user_id}', static function (array $params): void {
         $user = authentication::requireUser();
         [$guild, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
@@ -673,19 +715,23 @@ return static function (router $router): void {
         if (!$target || (string)$target->id === (string)$guild->owner_id) response::notFound();
         $body = response::body();
         $reasonText = isset($body['reason']) ? mb_substr((string)$body['reason'], 0, 512) : null;
+        $wasMember = $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $target->id)->first();
+        if ($wasMember) Community::requireCanManageMember((string)$guild->id, $membership, $wasMember);
         $existing = $db->table('guild_bans')->where('guild_id', $guild->id)->where('user_id', $target->id)->first();
         if ($existing) {
             $db->table('guild_bans')->where('guild_id', $guild->id)->where('user_id', $target->id)->update(['reason' => $reasonText]);
         } else {
             $db->table('guild_bans')->insert(['guild_id' => $guild->id, 'user_id' => $target->id, 'reason' => $reasonText]);
         }
-        $wasMember = $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $target->id)->first();
-        if ($wasMember) Community::requireCanManageMember((string)$guild->id, $membership, $wasMember);
         $db->table('guild_member_roles')->where('guild_id', $guild->id)->where('user_id', $target->id)->delete();
         $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $target->id)->delete();
         if ($wasMember) {
             $db->table('guilds')->where('id', $guild->id)->update(['member_count' => max(1, (int)$guild->member_count - 1)]);
         }
+        $queueGuildEvent((string)$guild->id, 'GUILD_BAN_ADD', [
+            'guild_id' => (string)$guild->id,
+            'user' => authentication::serializeUser($target),
+        ]);
         http_response_code(204);
         exit;
     });
