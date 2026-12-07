@@ -49,6 +49,20 @@ class MemoryRepository {
   async getGatewayEvents(afterId) { return this.events.filter((event) => BigInt(event.id) > BigInt(afterId)); }
   async getGuildMemberIds(guildId) { return guildId === '200' ? ['100'] : []; }
   async isVoiceChannel(guildId, channelId) { return guildId === '200' && channelId === '301'; }
+  async getGuildSoundboardSounds(guildId) {
+    return guildId === '200' ? [{
+      sound_id: '710', name: 'OpenCord sound', volume: 0.75,
+      emoji_id: null, emoji_name: '🔊', guild_id: '200', available: true,
+    }] : [];
+  }
+  async getChannelInfo(guildId, channelIds, fields) {
+    if (guildId !== '200') return [];
+    return channelIds.includes('301') ? [{
+      id: '301',
+      ...(fields.includes('status') ? { status: 'In a meeting' } : {}),
+      ...(fields.includes('voice_start_time') ? { voice_start_time: 1796644800 } : {}),
+    }] : [];
+  }
 }
 
 const settings = {
@@ -387,4 +401,37 @@ test('Gateway emits MESSAGE_UPDATE when attachment or embed metadata changes', a
   const update = await waitForPacket(socket, (packet) => packet.t === 'MESSAGE_UPDATE' && packet.d.id === '801');
   assert.equal(update.d.attachments[0].id, '901');
   assert.equal(update.d.embeds[0].title, 'Attachment metadata changed');
+});
+
+
+test('REQUEST_SOUNDBOARD_SOUNDS returns persisted guild soundboard entries', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+
+  socket.receive({ op: 31, d: { guild_ids: ['200', '999'] } });
+  const packet = await waitForPacket(socket, (item) => item.t === 'SOUNDBOARD_SOUNDS');
+  assert.equal(packet.d.guild_id, '200');
+  assert.equal(packet.d.soundboard_sounds[0].sound_id, '710');
+  assert.equal(packet.d.soundboard_sounds[0].name, 'OpenCord sound');
+  assert.equal(socket.sent.map(parseFrame).filter((item) => item.t === 'SOUNDBOARD_SOUNDS').length, 1);
+});
+
+test('REQUEST_CHANNEL_INFO returns only requested voice channel fields', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+
+  socket.receive({ op: 43, d: { guild_id: '200', channel_ids: ['301', '302'], fields: ['status', 'voice_start_time'] } });
+  const packet = await waitForPacket(socket, (item) => item.t === 'CHANNEL_INFO');
+  assert.equal(packet.d.guild_id, '200');
+  assert.deepEqual(packet.d.channels, [{
+    id: '301', status: 'In a meeting', voice_start_time: 1796644800,
+  }]);
 });
