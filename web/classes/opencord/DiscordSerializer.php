@@ -61,8 +61,36 @@ final class DiscordSerializer
             'owner_id' => $channel->owner_id === null ? null : (string)$channel->owner_id,
             'parent_id' => isset($channel->parent_id) && $channel->parent_id !== null ? (string)$channel->parent_id : null,
             'permission_overwrites' => self::channelOverwrites((string)$channel->id),
-            'flags' => 0
+            'flags' => (int)($channel->flags ?? 0)
         ];
+
+        if (in_array((int)$channel->type, [15, 16], true)) {
+            $tags = $db->table('channel_forum_tags')->where('channel_id', $channel->id)->orderBy('position', 'asc')->orderBy('id', 'asc')->get();
+            $result['available_tags'] = [];
+            foreach ($tags as $tag) $result['available_tags'][] = [
+                'id' => (string)$tag->id,
+                'name' => (string)$tag->name,
+                'moderated' => (bool)$tag->moderated,
+                'emoji_id' => $tag->emoji_id === null ? null : (string)$tag->emoji_id,
+                'emoji_name' => $tag->emoji_name,
+            ];
+            $result['default_auto_archive_duration'] = isset($channel->default_auto_archive_duration) && $channel->default_auto_archive_duration !== null
+                ? (int)$channel->default_auto_archive_duration : 1440;
+            $result['default_reaction_emoji'] = $channel->default_reaction_emoji_json
+                ? (json_decode((string)$channel->default_reaction_emoji_json, true) ?: null) : null;
+            $result['default_forum_layout'] = isset($channel->default_forum_layout) ? (int)$channel->default_forum_layout : 0;
+            $result['default_sort_order'] = isset($channel->default_sort_order) && $channel->default_sort_order !== null
+                ? (int)$channel->default_sort_order : null;
+            $result['default_tag_setting'] = (string)($channel->default_tag_setting ?? 'match_some');
+        }
+
+        if (in_array((int)$channel->type, [2, 13], true)) {
+            $result['bitrate'] = $channel->bitrate === null ? null : (int)$channel->bitrate;
+            $result['user_limit'] = (int)($channel->user_limit ?? 0);
+            $result['rtc_region'] = $channel->rtc_region ?? null;
+            $result['video_quality_mode'] = $channel->video_quality_mode === null ? null : (int)$channel->video_quality_mode;
+            $result['status'] = $channel->voice_status ?? null;
+        }
 
         if (isset($channel->parent_id) && $channel->parent_id !== null) {
             $result['thread_metadata'] = [
@@ -73,6 +101,8 @@ final class DiscordSerializer
                 'invitable' => (bool)($channel->invitable ?? true),
             ];
             $result['member'] = null;
+            $result['applied_tags'] = $channel->applied_tags_json
+                ? (json_decode((string)$channel->applied_tags_json, true) ?: []) : [];
         }
 
         if ($isDm && $withRecipients) {
@@ -268,53 +298,76 @@ final class DiscordSerializer
     public static function effectiveChannelPermissions(object $channel, object $user): int
     {
         global $db;
-        if ($channel->guild_id === null) {
-            return 0;
-        }
+        if ($channel->guild_id === null) return 0;
         $membership = $db->table('guild_members')
             ->where('guild_id', $channel->guild_id)
             ->where('user_id', $user->id)
             ->first();
-        if (!$membership) {
-            return 0;
-        }
+        if (!$membership) return 0;
         $permissions = Community::memberPermissions((string)$channel->guild_id, $membership);
-        if (Community::hasPermission($membership, 8) || ($permissions & 8) === 8) {
-            return $permissions;
-        }
+        if (Community::hasPermission($membership, 8) || ($permissions & 8) === 8) return $permissions;
 
         $roleRows = $db->table('guild_member_roles')
             ->where('guild_id', $channel->guild_id)
             ->where('user_id', $user->id)
             ->get();
         $roleIds = [(string)$channel->guild_id];
-        foreach ($roleRows as $roleRow) {
-            $roleIds[] = (string)$roleRow->role_id;
+        foreach ($roleRows as $roleRow) $roleIds[] = (string)$roleRow->role_id;
+        $roleIds = array_values(array_unique($roleIds));
+
+        $permissionChannels = [];
+        if (!empty($channel->parent_id) && in_array((int)$channel->type, [10, 11, 12], true)) {
+            // Threads inherit the permissions of their parent text/forum channel.
+            $parent = $db->table('channels')->where('id', $channel->parent_id)->where('guild_id', $channel->guild_id)->first();
+            if ($parent) $permissionChannels[] = $parent;
+        } elseif (!empty($channel->parent_id)) {
+            // A text/voice child of a category inherits category overwrites first,
+            // then applies its own channel overwrites on top.
+            $parent = $db->table('channels')->where('id', $channel->parent_id)->where('guild_id', $channel->guild_id)->first();
+            if ($parent && (int)$parent->type === 4) $permissionChannels[] = $parent;
+            $permissionChannels[] = $channel;
+        } else {
+            $permissionChannels[] = $channel;
         }
 
-        $allow = 0;
-        $deny = 0;
-        foreach (array_unique($roleIds) as $roleId) {
-            $overwrite = $db->table('channel_permission_overwrites')
-                ->where('channel_id', $channel->id)
-                ->where('target_id', $roleId)
+        foreach ($permissionChannels as $permissionChannel) {
+            $everyoneOverwrite = $db->table('channel_permission_overwrites')
+                ->where('channel_id', $permissionChannel->id)
+                ->where('target_id', (string)$channel->guild_id)
                 ->where('target_type', 0)
                 ->first();
-            if ($overwrite) {
-                $allow |= (int)$overwrite->allow_permissions;
-                $deny |= (int)$overwrite->deny_permissions;
+            if ($everyoneOverwrite) {
+                $permissions = ($permissions | (int)$everyoneOverwrite->allow_permissions)
+                    & ~(int)$everyoneOverwrite->deny_permissions;
+            }
+
+            $roleAllow = 0;
+            $roleDeny = 0;
+            foreach ($roleIds as $roleId) {
+                if ($roleId === (string)$channel->guild_id) continue;
+                $overwrite = $db->table('channel_permission_overwrites')
+                    ->where('channel_id', $permissionChannel->id)
+                    ->where('target_id', $roleId)
+                    ->where('target_type', 0)
+                    ->first();
+                if ($overwrite) {
+                    $roleAllow |= (int)$overwrite->allow_permissions;
+                    $roleDeny |= (int)$overwrite->deny_permissions;
+                }
+            }
+            $permissions = ($permissions | $roleAllow) & ~$roleDeny;
+
+            $memberOverwrite = $db->table('channel_permission_overwrites')
+                ->where('channel_id', $permissionChannel->id)
+                ->where('target_id', (string)$user->id)
+                ->where('target_type', 1)
+                ->first();
+            if ($memberOverwrite) {
+                $permissions = ($permissions | (int)$memberOverwrite->allow_permissions)
+                    & ~(int)$memberOverwrite->deny_permissions;
             }
         }
-        $permissions = ($permissions | $allow) & ~$deny;
 
-        $memberOverwrite = $db->table('channel_permission_overwrites')
-            ->where('channel_id', $channel->id)
-            ->where('target_id', $user->id)
-            ->where('target_type', 1)
-            ->first();
-        if ($memberOverwrite) {
-            $permissions = ($permissions | (int)$memberOverwrite->allow_permissions) & ~(int)$memberOverwrite->deny_permissions;
-        }
         return $permissions;
     }
 
@@ -326,10 +379,16 @@ final class DiscordSerializer
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            if (!$membership) {
-                return false;
-            }
+            if (!$membership) return false;
             $permissions = self::effectiveChannelPermissions($channel, $user);
+            if (!empty($channel->parent_id) && (int)$channel->type === 12) {
+                $threadMember = $db->table('thread_members')
+                    ->where('channel_id', $channel->id)
+                    ->where('user_id', $user->id)
+                    ->first();
+                $canManageThreads = ($permissions & 17179869184) === 17179869184 || ($permissions & 8) === 8;
+                if (!$threadMember && !$canManageThreads) return false;
+            }
             return ($permissions & 1024) === 1024 || ($permissions & 8) === 8;
         }
 
@@ -341,14 +400,11 @@ final class DiscordSerializer
 
     public static function canSendMessage(object $channel, object $user): bool
     {
-        if ($channel->guild_id === null) {
-            return self::canAccessChannel($channel, $user);
-        }
-        if (!self::canAccessChannel($channel, $user)) {
-            return false;
-        }
+        if ($channel->guild_id === null) return self::canAccessChannel($channel, $user);
+        if (!self::canAccessChannel($channel, $user)) return false;
         $permissions = self::effectiveChannelPermissions($channel, $user);
-        return ($permissions & 2048) === 2048 || ($permissions & 8) === 8;
+        $required = !empty($channel->parent_id) ? 274877906944 : 2048;
+        return ($permissions & $required) === $required || ($permissions & 8) === 8;
     }
 
     public static function requireChannel(string $channelId, object $user): object

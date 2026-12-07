@@ -239,6 +239,48 @@ return static function (router $router): void {
         response::json($result);
     });
 
+    $router->post('/api/v9/guilds/{guild_id}/members-search', static function (array $params): void {
+        $user = authentication::requireUser();
+        Community::requireMembership((string)$params['guild_id'], $user);
+        $body = response::body();
+        $queryText = trim((string)($body['query'] ?? $body['q'] ?? ''));
+        $limit = max(1, min(100, (int)($body['limit'] ?? 25)));
+        $requestedIds = $body['user_ids'] ?? [];
+        if (!is_array($requestedIds)) response::json(['message' => 'user_ids must be an array', 'code' => 50035], 400);
+        global $db;
+        $userIds = [];
+        foreach (array_slice(array_values(array_unique(array_map('strval', $requestedIds))), 0, 100) as $id) {
+            if (!preg_match('/^[0-9]{1,20}$/', $id)) response::json(['message' => 'Invalid member id filter', 'code' => 50035], 400);
+            $userIds[] = $id;
+        }
+        $members = [];
+        if ($userIds) {
+            $rows = $db->table('guild_members')->where('guild_id', $params['guild_id'])->whereIn('user_id', $userIds)->get();
+            foreach ($rows as $row) {
+                $member = Community::member($row, (string)$params['guild_id']);
+                if ($member) $members[] = $member;
+            }
+        } elseif ($queryText !== '') {
+            if (mb_strlen($queryText) > 100) response::json(['message' => 'Search query is too long', 'code' => 50035], 400);
+            $needle = '%' . addcslashes($queryText, '%_\\') . '%';
+            $users = $db->table('users')->where('disabled', 0)->where('username', 'LIKE', $needle)->limit($limit)->get();
+            $globalNames = $db->table('users')->where('disabled', 0)->where('global_name', 'LIKE', $needle)->limit($limit)->get();
+            $nicks = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('nick', 'LIKE', $needle)->limit($limit)->get();
+            $ids = [];
+            foreach (array_merge($users, $globalNames) as $candidate) $ids[(string)$candidate->id] = true;
+            foreach ($nicks as $candidate) $ids[(string)$candidate->user_id] = true;
+            foreach (array_keys($ids) as $id) {
+                $row = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $id)->first();
+                if ($row) {
+                    $member = Community::member($row, (string)$params['guild_id']);
+                    if ($member) $members[] = $member;
+                }
+                if (count($members) >= $limit) break;
+            }
+        }
+        response::json(array_slice($members, 0, $limit));
+    });
+
     $router->get('/api/v9/guilds/{guild_id}/members/@me', static function (array $params): void {
         $user = authentication::requireUser();
         [, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
@@ -257,6 +299,22 @@ return static function (router $router): void {
             response::notFound();
         }
         response::json(Community::member($membership, (string)$params['guild_id']));
+    });
+
+    $router->patch('/api/v9/guilds/{guild_id}/members/@me', static function (array $params) use ($queueGuildEvent): void {
+        $user = authentication::requireUser();
+        [$guild, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        $body = response::body();
+        if (!array_key_exists('nick', $body)) response::json(['message' => 'No supported member fields were supplied', 'code' => 50035], 400);
+        $nick = $body['nick'] === null ? null : trim((string)$body['nick']);
+        if ($nick !== null && mb_strlen($nick) > 32) response::json(['message' => 'Nickname is too long', 'code' => 50035], 400);
+        global $db;
+        $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $user->id)
+            ->update(['nick' => $nick === '' ? null : $nick]);
+        $fresh = $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $user->id)->first();
+        $memberPayload = Community::member($fresh, (string)$guild->id);
+        $queueGuildEvent((string)$guild->id, 'GUILD_MEMBER_UPDATE', $memberPayload + ['guild_id' => (string)$guild->id]);
+        response::json($memberPayload);
     });
 
     $router->patch('/api/v9/guilds/{guild_id}/members/@me/nick', static function (array $params): void {
@@ -317,6 +375,23 @@ return static function (router $router): void {
         response::json($memberPayload);
     });
 
+    $router->delete('/api/v9/guilds/{guild_id}/members/@me', static function (array $params) use ($queueGuildEvent): void {
+        $user = authentication::requireUser();
+        [$guild, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        if ((bool)$membership->is_owner || (string)$guild->owner_id === (string)$user->id) {
+            response::json(['message' => 'The guild owner cannot leave without transferring ownership', 'code' => 50013], 403);
+        }
+        global $db;
+        $db->table('guild_member_roles')->where('guild_id', $guild->id)->where('user_id', $user->id)->delete();
+        $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $user->id)->delete();
+        $db->table('guilds')->where('id', $guild->id)->update(['member_count' => max(1, (int)$guild->member_count - 1)]);
+        $queueGuildEvent((string)$guild->id, 'GUILD_MEMBER_REMOVE', [
+            'guild_id' => (string)$guild->id,
+            'user' => authentication::serializeUser($user),
+        ]);
+        http_response_code(204); exit;
+    });
+
     $router->delete('/api/v9/guilds/{guild_id}/members/{user_id}', static function (array $params): void {
         $user = authentication::requireUser();
         [$guild, $actorMembership] = Community::requireMembership((string)$params['guild_id'], $user);
@@ -349,6 +424,26 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         Community::requireMembership((string)$params['guild_id'], $user);
         response::json(Community::roles((string)$params['guild_id']));
+    });
+
+    $router->get('/api/v9/guilds/{guild_id}/roles/{role_id}/member-ids', static function (array $params): void {
+        $user = authentication::requireUser();
+        Community::requireMembership((string)$params['guild_id'], $user);
+        global $db;
+        $role = $db->table('guild_roles')->where('guild_id', $params['guild_id'])->where('id', $params['role_id'])->first();
+        if (!$role && (string)$params['role_id'] !== (string)$params['guild_id']) response::notFound();
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 100)));
+        $query = (string)$params['role_id'] === (string)$params['guild_id']
+            ? $db->table('guild_members')->where('guild_id', $params['guild_id'])
+            : $db->table('guild_member_roles')->where('guild_id', $params['guild_id'])->where('role_id', $params['role_id']);
+        if (!empty($_GET['after']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['after'])) $query->where('user_id', '>', (string)$_GET['after']);
+        $rows = $query->orderBy('user_id', 'asc')->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        response::json([
+            'member_ids' => array_map(static fn ($row): string => (string)$row->user_id, $rows),
+            'has_more' => $hasMore,
+        ]);
     });
 
     $router->patch('/api/v9/guilds/{guild_id}/roles', static function (array $params): void {
@@ -424,6 +519,15 @@ return static function (router $router): void {
         $roleData = Community::role($role);
         $queueGuildEvent((string)$params['guild_id'], 'GUILD_ROLE_CREATE', ['guild_id' => (string)$params['guild_id'], 'role' => $roleData]);
         response::json($roleData, 201);
+    });
+
+    $router->get('/api/v9/guilds/{guild_id}/roles/{role_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        Community::requireMembership((string)$params['guild_id'], $user);
+        global $db;
+        $role = $db->table('guild_roles')->where('guild_id', $params['guild_id'])->where('id', $params['role_id'])->first();
+        if (!$role) response::notFound();
+        response::json(Community::role($role));
     });
 
     $router->patch('/api/v9/guilds/{guild_id}/roles/{role_id}', static function (array $params): void {
@@ -664,6 +768,18 @@ return static function (router $router): void {
         response::json($result);
     });
 
+    $router->get('/api/v9/guilds/{guild_id}/bans/{user_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        [, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        Community::requirePermission($membership, 4);
+        global $db;
+        $ban = $db->table('guild_bans')->where('guild_id', $params['guild_id'])->where('user_id', $params['user_id'])->first();
+        if (!$ban) response::notFound();
+        $target = $db->table('users')->where('id', $params['user_id'])->first();
+        if (!$target) response::notFound();
+        response::json(['reason' => $ban->reason, 'user' => authentication::serializeUser($target)]);
+    });
+
     // The original client uses this search route for the ban management view.
     $router->get('/api/v9/guilds/{guild_id}/bans/search', static function (array $params): void {
         $user = authentication::requireUser();
@@ -806,6 +922,7 @@ return static function (router $router): void {
         if (!$target) response::notFound();
         $allow = (string)($body['allow'] ?? '0');
         $deny = (string)($body['deny'] ?? '0');
+        \opencord\Community::requirePermissionBitfieldWithinAuthority((string)$channel->guild_id, $membership, $allow);
         if (!preg_match('/^[0-9]{1,20}$/', $allow) || !preg_match('/^[0-9]{1,20}$/', $deny)) {
             response::json(['message' => 'Invalid permission bitfield', 'code' => 50035], 400);
         }

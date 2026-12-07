@@ -34,7 +34,7 @@ function parseJson(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-function serializeChannel(row, recipients = []) {
+function serializeChannel(row, recipients = [], permissionOverwrites = []) {
   const isDm = row.guild_id === null;
   return {
     id: String(row.id),
@@ -50,8 +50,15 @@ function serializeChannel(row, recipients = []) {
     owner_id: row.owner_id == null ? null : String(row.owner_id),
     parent_id: row.parent_id == null ? null : String(row.parent_id),
     ...(row.parent_id == null ? {} : { thread_metadata: { archived: Boolean(row.archived), auto_archive_duration: Number(row.auto_archive_duration ?? 1440), archive_timestamp: row.archived_at ? new Date(row.archived_at).toISOString() : null, locked: Boolean(row.locked), invitable: Boolean(row.invitable) } }),
-    permission_overwrites: [],
-    flags: 0,
+    ...( [2, 13].includes(Number(row.type)) ? {
+      bitrate: row.bitrate == null ? null : Number(row.bitrate),
+      user_limit: Number(row.user_limit ?? 0),
+      rtc_region: row.rtc_region ?? null,
+      video_quality_mode: row.video_quality_mode == null ? null : Number(row.video_quality_mode),
+      status: row.voice_status ?? null,
+    } : {}),
+    permission_overwrites: permissionOverwrites,
+    flags: Number(row.flags ?? 0),
     ...(isDm ? { recipients } : {}),
   };
 }
@@ -317,6 +324,20 @@ export class OpenCordDatabase {
         'SELECT * FROM channels WHERE guild_id = ? AND parent_id IS NOT NULL ORDER BY id ASC',
         [guild.id],
       );
+      const channelIds = [...channelRows, ...threadRows].map((channel) => String(channel.id));
+      const overwritesByChannel = new Map();
+      if (channelIds.length) {
+        const [overwriteRows] = await this.pool.execute(
+          'SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites WHERE channel_id IN (' + channelIds.map(() => '?').join(',') + ')',
+          channelIds,
+        );
+        for (const row of overwriteRows) {
+          const key = String(row.channel_id);
+          const list = overwritesByChannel.get(key) ?? [];
+          list.push({ id: String(row.target_id), type: Number(row.target_type), allow: String(row.allow_permissions ?? '0'), deny: String(row.deny_permissions ?? '0') });
+          overwritesByChannel.set(key, list);
+        }
+      }
       const [memberRows] = await this.pool.execute(
         `SELECT u.*, gm.joined_at, gm.nick, gm.communication_disabled_until FROM guild_members AS gm
          INNER JOIN users AS u ON u.id = gm.user_id
@@ -356,14 +377,14 @@ export class OpenCordDatabase {
       guilds.push(serializeGuild(
         guild,
         guild,
-        channelRows.map((channel) => serializeChannel(channel)),
+        channelRows.map((channel) => serializeChannel(channel, [], overwritesByChannel.get(String(channel.id)) ?? [])),
         members,
         roleRows.map(serializeRole),
         emojiRows.map((row) => ({ id: String(row.id), name: row.name, roles: [], user: null, require_colons: true, managed: false, animated: Boolean(row.animated), available: true })),
         stickerRows.map((row) => ({ id: String(row.id), guild_id: String(guild.id), name: row.name, description: row.description, tags: row.tags, type: 2, format_type: Number(row.format_type), available: true, user: null })),
         eventRows.map((row) => ({ id: String(row.id), guild_id: String(row.guild_id), channel_id: row.channel_id == null ? null : String(row.channel_id), creator_id: String(row.creator_id), name: row.name, description: row.description, scheduled_start_time: new Date(row.scheduled_start_time).toISOString(), scheduled_end_time: row.scheduled_end_time ? new Date(row.scheduled_end_time).toISOString() : null, privacy_level: Number(row.privacy_level), status: Number(row.status), entity_type: Number(row.entity_type), entity_id: row.entity_id == null ? null : String(row.entity_id), entity_metadata: row.entity_metadata_json ? JSON.parse(row.entity_metadata_json) : null })),
         stageRows.map((row) => ({ id: String(row.id), guild_id: String(row.guild_id), channel_id: String(row.channel_id), topic: row.topic, privacy_level: Number(row.privacy_level), discoverable_disabled: true })),
-        threadRows.map((channel) => serializeChannel(channel)),
+        threadRows.map((channel) => serializeChannel(channel, [], overwritesByChannel.get(String(channel.id)) ?? [])),
       ));
     }
 
@@ -419,22 +440,167 @@ export class OpenCordDatabase {
     return rows.length > 0;
   }
 
-  async setVoiceState({ guildId, channelId, userId, sessionId, selfDeaf = false, selfMute = false, selfVideo = false, selfStream = false }) {
-    if (channelId == null) {
-      await this.pool.execute('DELETE FROM gateway_voice_states WHERE guild_id = ? AND user_id = ?', [String(guildId), String(userId)]);
-      return;
+  async canConnectVoiceChannel(guildId, channelId, userId) {
+    const guild = String(guildId);
+    const user = String(userId);
+    const channel = String(channelId);
+    const [membershipRows] = await this.pool.execute(
+      'SELECT is_owner, permissions FROM guild_members WHERE guild_id = ? AND user_id = ? LIMIT 1',
+      [guild, user],
+    );
+    const membership = membershipRows[0];
+    if (!membership) return false;
+    let permissions = BigInt(String(membership.permissions ?? '0'));
+    if (Boolean(membership.is_owner) || (permissions & 8n) === 8n) return true;
+
+    const [memberRoleRows] = await this.pool.execute(
+      'SELECT role_id FROM guild_member_roles WHERE guild_id = ? AND user_id = ?',
+      [guild, user],
+    );
+    const roleIds = [...new Set([guild, ...memberRoleRows.map((row) => String(row.role_id))])];
+    if (roleIds.length) {
+      const [roleRows] = await this.pool.execute(
+        'SELECT id, permissions FROM guild_roles WHERE guild_id = ? AND id IN (' + roleIds.map(() => '?').join(',') + ')',
+        [guild, ...roleIds],
+      );
+      for (const role of roleRows) permissions |= BigInt(String(role.permissions ?? '0'));
     }
+    if ((permissions & 8n) === 8n) return true;
+
+    const [channelRows] = await this.pool.execute(
+      'SELECT id, parent_id FROM channels WHERE id = ? AND guild_id = ? AND type IN (2, 13) LIMIT 1',
+      [channel, guild],
+    );
+    const target = channelRows[0];
+    if (!target) return false;
+
+    const permissionChannelIds = [String(target.id)];
+    if (target.parent_id != null) {
+      const [parentRows] = await this.pool.execute(
+        'SELECT id FROM channels WHERE id = ? AND guild_id = ? AND type = 4 LIMIT 1',
+        [String(target.parent_id), guild],
+      );
+      if (parentRows.length) permissionChannelIds.unshift(String(parentRows[0].id));
+    }
+    const [overwriteRows] = await this.pool.execute(
+      'SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites WHERE channel_id IN (' + permissionChannelIds.map(() => '?').join(',') + ')',
+      permissionChannelIds,
+    );
+    const overwritesByChannel = new Map();
+    for (const row of overwriteRows) {
+      const key = String(row.channel_id);
+      const list = overwritesByChannel.get(key) ?? [];
+      list.push({
+        targetId: String(row.target_id),
+        targetType: Number(row.target_type),
+        allow: BigInt(String(row.allow_permissions ?? '0')),
+        deny: BigInt(String(row.deny_permissions ?? '0')),
+      });
+      overwritesByChannel.set(key, list);
+    }
+
+    for (const permissionChannelId of permissionChannelIds) {
+      const entries = overwritesByChannel.get(permissionChannelId) ?? [];
+      const everyone = entries.find((entry) => entry.targetType === 0 && entry.targetId === guild);
+      if (everyone) permissions = (permissions | everyone.allow) & ~everyone.deny;
+
+      let roleAllow = 0n;
+      let roleDeny = 0n;
+      for (const entry of entries) {
+        if (entry.targetType === 0 && entry.targetId !== guild && roleIds.includes(entry.targetId)) {
+          roleAllow |= entry.allow;
+          roleDeny |= entry.deny;
+        }
+      }
+      permissions = (permissions | roleAllow) & ~roleDeny;
+
+      const memberOverwrite = entries.find((entry) => entry.targetType === 1 && entry.targetId === user);
+      if (memberOverwrite) permissions = (permissions | memberOverwrite.allow) & ~memberOverwrite.deny;
+    }
+
+    const viewChannel = (permissions & 1024n) === 1024n;
+    const connect = (permissions & 1048576n) === 1048576n;
+    return viewChannel && connect;
+  }
+
+  async setVoiceState({ guildId, channelId, userId, sessionId, selfDeaf = false, selfMute = false, selfVideo = false, selfStream = false }) {
+    const guild = String(guildId);
+    const user = String(userId);
+    const [existing] = await this.pool.execute(
+      'SELECT channel_id, session_id FROM gateway_voice_states WHERE guild_id = ? AND user_id = ? LIMIT 1',
+      [guild, user],
+    );
+    const previousChannelId = existing[0]?.channel_id == null ? null : String(existing[0].channel_id);
+
+    if (channelId == null) {
+      // A stale device must not clear a newer device's voice state.
+      if (!existing[0] || String(existing[0].session_id) !== String(sessionId)) {
+        return { previousChannelId, channelId: null, applied: false };
+      }
+      await this.pool.execute(
+        'DELETE FROM gateway_voice_states WHERE guild_id = ? AND user_id = ? AND session_id = ?',
+        [guild, user, String(sessionId)],
+      );
+      if (previousChannelId !== null) {
+        const [remaining] = await this.pool.execute(
+          'SELECT COUNT(*) AS count FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+          [guild, previousChannelId],
+        );
+        if (Number(remaining[0]?.count ?? 0) === 0) {
+          await this.pool.execute(
+            'UPDATE channels SET voice_start_time = NULL WHERE id = ? AND guild_id = ?',
+            [previousChannelId, guild],
+          );
+        }
+      }
+      return { previousChannelId, channelId: null, applied: true };
+    }
+
+    const targetChannelId = String(channelId);
     await this.pool.execute(
       `INSERT INTO gateway_voice_states (guild_id, channel_id, user_id, session_id, self_deaf, self_mute, self_video, self_stream)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id), session_id = VALUES(session_id), self_deaf = VALUES(self_deaf), self_mute = VALUES(self_mute), self_video = VALUES(self_video), self_stream = VALUES(self_stream)`,
-      [String(guildId), String(channelId), String(userId), String(sessionId), selfDeaf ? 1 : 0, selfMute ? 1 : 0, selfVideo ? 1 : 0, selfStream ? 1 : 0],
+      [guild, targetChannelId, user, String(sessionId), selfDeaf ? 1 : 0, selfMute ? 1 : 0, selfVideo ? 1 : 0, selfStream ? 1 : 0],
     );
+    if (previousChannelId !== null && previousChannelId !== targetChannelId) {
+      const [remaining] = await this.pool.execute(
+        'SELECT COUNT(*) AS count FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+        [guild, previousChannelId],
+      );
+      if (Number(remaining[0]?.count ?? 0) === 0) {
+        await this.pool.execute(
+          'UPDATE channels SET voice_start_time = NULL WHERE id = ? AND guild_id = ?',
+          [previousChannelId, guild],
+        );
+      }
+    }
+    await this.pool.execute(
+      'UPDATE channels SET voice_start_time = COALESCE(voice_start_time, NOW()) WHERE id = ? AND guild_id = ?',
+      [targetChannelId, guild],
+    );
+    return { previousChannelId, channelId: targetChannelId, applied: true };
   }
 
   async clearVoiceSession(sessionId) {
-    const [rows] = await this.pool.execute('SELECT guild_id, channel_id, user_id FROM gateway_voice_states WHERE session_id = ?', [String(sessionId)]);
+    const [rows] = await this.pool.execute(
+      'SELECT guild_id, channel_id, user_id FROM gateway_voice_states WHERE session_id = ?',
+      [String(sessionId)],
+    );
     await this.pool.execute('DELETE FROM gateway_voice_states WHERE session_id = ?', [String(sessionId)]);
+    const uniqueChannels = new Map(rows.map((row) => [String(row.guild_id) + ':' + String(row.channel_id), row]));
+    for (const row of uniqueChannels.values()) {
+      const [remaining] = await this.pool.execute(
+        'SELECT COUNT(*) AS count FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+        [String(row.guild_id), String(row.channel_id)],
+      );
+      if (Number(remaining[0]?.count ?? 0) === 0) {
+        await this.pool.execute(
+          'UPDATE channels SET voice_start_time = NULL WHERE id = ? AND guild_id = ?',
+          [String(row.channel_id), String(row.guild_id)],
+        );
+      }
+    }
     return rows.map((row) => ({ guildId: String(row.guild_id), channelId: String(row.channel_id), userId: String(row.user_id) }));
   }
 
@@ -444,6 +610,106 @@ export class OpenCordDatabase {
       [String(guildId), String(channelId)],
     );
     return rows.map((row) => String(row.user_id));
+  }
+
+  async getGuildSoundboardSounds(guildId) {
+    const [rows] = await this.pool.execute(
+      'SELECT id, name, volume, emoji_id, emoji_name, creator_id FROM guild_soundboard_sounds WHERE guild_id = ? ORDER BY id ASC',
+      [String(guildId)],
+    );
+    return rows.map((row) => ({
+      sound_id: String(row.id),
+      name: String(row.name),
+      volume: Number(row.volume ?? 1),
+      emoji_id: row.emoji_id == null ? null : String(row.emoji_id),
+      emoji_name: row.emoji_name ?? null,
+      guild_id: String(guildId),
+      available: true,
+      user: row.creator_id == null ? null : { id: String(row.creator_id) },
+    }));
+  }
+
+  async getChannelInfo(guildId, channelIds, fields = [], userId = null) {
+    const ids = Array.isArray(channelIds)
+      ? [...new Set(channelIds.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    if (!ids.length || userId == null) return [];
+    const allowed = new Set(['status', 'voice_start_time']);
+    const requested = new Set(Array.isArray(fields) ? fields.filter((field) => allowed.has(field)) : []);
+    if (!requested.size) return [];
+
+    const [membershipRows] = await this.pool.execute(
+      'SELECT is_owner, permissions FROM guild_members WHERE guild_id = ? AND user_id = ? LIMIT 1',
+      [String(guildId), String(userId)],
+    );
+    const membership = membershipRows[0];
+    if (!membership) return [];
+    let basePermissions = BigInt(String(membership.permissions ?? '0'));
+    const [roleRows] = await this.pool.execute(
+      'SELECT gr.permissions FROM guild_member_roles AS gmr INNER JOIN guild_roles AS gr ON gr.guild_id = gmr.guild_id AND gr.id = gmr.role_id WHERE gmr.guild_id = ? AND gmr.user_id = ?',
+      [String(guildId), String(userId)],
+    );
+    for (const role of roleRows) basePermissions |= BigInt(String(role.permissions ?? '0'));
+    if (Boolean(membership.is_owner) || (basePermissions & 8n) === 8n) basePermissions |= 8n;
+
+    const [rows] = await this.pool.execute(
+      'SELECT id, parent_id, voice_status, UNIX_TIMESTAMP(voice_start_time) AS voice_start_time_unix FROM channels WHERE guild_id = ? AND id IN (' + ids.map(() => '?').join(',') + ') AND type IN (2, 13)',
+      [String(guildId), ...ids],
+    );
+    if (!rows.length) return [];
+
+    const overwriteChannelIds = [...new Set(rows.flatMap((row) => [String(row.id), ...(row.parent_id == null ? [] : [String(row.parent_id)])]))];
+    const [overwriteRows] = await this.pool.execute(
+      'SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites WHERE channel_id IN (' + overwriteChannelIds.map(() => '?').join(',') + ')',
+      overwriteChannelIds,
+    );
+    const overwritesByChannel = new Map();
+    for (const overwrite of overwriteRows) {
+      const key = String(overwrite.channel_id);
+      const list = overwritesByChannel.get(key) ?? [];
+      list.push({
+        targetId: String(overwrite.target_id),
+        targetType: Number(overwrite.target_type),
+        allow: BigInt(String(overwrite.allow_permissions ?? '0')),
+        deny: BigInt(String(overwrite.deny_permissions ?? '0')),
+      });
+      overwritesByChannel.set(key, list);
+    }
+    const [memberRoleRows] = await this.pool.execute(
+      'SELECT role_id FROM guild_member_roles WHERE guild_id = ? AND user_id = ?',
+      [String(guildId), String(userId)],
+    );
+    const roleIds = [...new Set([String(guildId), ...memberRoleRows.map((row) => String(row.role_id))])];
+
+    const result = [];
+    for (const row of rows) {
+      let permissions = basePermissions;
+      const applicableChannelIds = row.parent_id == null
+        ? [String(row.id)]
+        : [String(row.parent_id), String(row.id)];
+      for (const channelId of applicableChannelIds) {
+        const entries = overwritesByChannel.get(channelId) ?? [];
+        const everyone = entries.find((entry) => entry.targetType === 0 && entry.targetId === String(guildId));
+        if (everyone) permissions = (permissions | everyone.allow) & ~everyone.deny;
+        let roleAllow = 0n;
+        let roleDeny = 0n;
+        for (const entry of entries) {
+          if (entry.targetType === 0 && entry.targetId !== String(guildId) && roleIds.includes(entry.targetId)) {
+            roleAllow |= entry.allow;
+            roleDeny |= entry.deny;
+          }
+        }
+        permissions = (permissions | roleAllow) & ~roleDeny;
+        const memberOverwrite = entries.find((entry) => entry.targetType === 1 && entry.targetId === String(userId));
+        if (memberOverwrite) permissions = (permissions | memberOverwrite.allow) & ~memberOverwrite.deny;
+      }
+      if ((permissions & 1024n) !== 1024n && (permissions & 8n) !== 8n) continue;
+      const channel = { id: String(row.id) };
+      if (requested.has('status')) channel.status = row.voice_status ?? null;
+      if (requested.has('voice_start_time')) channel.voice_start_time = row.voice_start_time_unix == null ? null : Number(row.voice_start_time_unix);
+      result.push(channel);
+    }
+    return result;
   }
 
   async getGuildIds(userId) {
@@ -601,6 +867,13 @@ export class OpenCordDatabase {
       mention_roles: [...new Set([...String(row.content ?? '').matchAll(/<@&([0-9]{1,20})>/g)].map((match) => match[1]))],
       mention_everyone: /@(everyone|here)\b/i.test(String(row.content ?? '')),
       attachments: attachmentsByMessage.get(String(row.id)) ?? [],
+      embeds: parseJson(row.embeds_json) ?? [],
+      components: parseJson(row.components_json) ?? [],
+      sticker_items: parseJson(row.sticker_items_json) ?? [],
+      message_reference: parseJson(row.message_reference_json),
+      allowed_mentions: parseJson(row.allowed_mentions_json),
+      flags: Number(row.flags ?? 0),
+      message_type: Number(row.message_type ?? 0),
       poll: pollsByMessage.get(String(row.id)) ?? null,
     }));
   }

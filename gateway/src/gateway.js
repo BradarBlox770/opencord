@@ -16,8 +16,10 @@ const OP = Object.freeze({
   HELLO: 10,
   HEARTBEAT_ACK: 11,
   GUILD_SUBSCRIPTIONS: 14,
+  REQUEST_SOUNDBOARD_SOUNDS: 31,
   GUILD_SUBSCRIPTIONS_BULK: 37,
   QOS_HEARTBEAT: 40,
+  REQUEST_CHANNEL_INFO: 43,
 });
 
 function safeJson(value) {
@@ -26,6 +28,26 @@ function safeJson(value) {
 
 function asId(value) {
   return value == null ? null : String(value);
+}
+
+function messageFingerprint(row) {
+  return JSON.stringify({
+    content: row.content ?? '',
+    edited_at: row.edited_at ?? null,
+    pinned: Boolean(row.pinned),
+    flags: Number(row.flags ?? 0),
+    message_type: Number(row.message_type ?? 0),
+    message_reference: row.message_reference ?? null,
+    embeds: row.embeds ?? [],
+    components: row.components ?? [],
+    sticker_items: row.sticker_items ?? [],
+    allowed_mentions: row.allowed_mentions ?? null,
+    attachments: row.attachments ?? [],
+    mentions: row.mentions ?? [],
+    mention_roles: row.mention_roles ?? [],
+    mention_everyone: Boolean(row.mention_everyone),
+    poll: row.poll ?? null,
+  });
 }
 
 
@@ -181,6 +203,14 @@ export class OpenCordGateway {
 
       case OP.REQUEST_GUILD_MEMBERS:
         await this.requestGuildMembers(connection, packet.d ?? {});
+        return;
+
+      case OP.REQUEST_SOUNDBOARD_SOUNDS:
+        await this.requestSoundboardSounds(connection, packet.d ?? {});
+        return;
+
+      case OP.REQUEST_CHANNEL_INFO:
+        await this.requestChannelInfo(connection, packet.d ?? {});
         return;
 
       case OP.GUILD_SUBSCRIPTIONS:
@@ -459,12 +489,19 @@ export class OpenCordGateway {
     const guildId = String(data.guild_id);
     const channelId = data.channel_id == null ? null : String(data.channel_id);
     if (!(await this.repository.isGuildMember(session.userId, guildId))) return;
-    if (channelId && !(await this.repository.isVoiceChannel(guildId, channelId))) return;
+    if (channelId) {
+      if (typeof this.repository.canConnectVoiceChannel === 'function') {
+        if (!(await this.repository.canConnectVoiceChannel(guildId, channelId, session.userId))) return;
+      } else if (!(await this.repository.isVoiceChannel(guildId, channelId))) {
+        return;
+      }
+    }
 
     let guildStates = this.voiceStates.get(guildId);
     if (!guildStates) this.voiceStates.set(guildId, guildStates = new Map());
     if (typeof this.repository.setVoiceState === 'function') {
-      await this.repository.setVoiceState({ guildId, channelId, userId: session.userId, sessionId: session.id, selfDeaf: Boolean(data.self_deaf), selfMute: Boolean(data.self_mute), selfVideo: Boolean(data.self_video), selfStream: Boolean(data.self_stream) });
+      const result = await this.repository.setVoiceState({ guildId, channelId, userId: session.userId, sessionId: session.id, selfDeaf: Boolean(data.self_deaf), selfMute: Boolean(data.self_mute), selfVideo: Boolean(data.self_video), selfStream: Boolean(data.self_stream) });
+      if (result && result.applied === false) return;
     }
     if (channelId === null) guildStates.delete(session.userId);
     else guildStates.set(session.userId, {
@@ -519,6 +556,43 @@ export class OpenCordGateway {
     } finally {
       this.gatewayEventPolling = false;
     }
+  }
+
+  async requestSoundboardSounds(connection, data) {
+    const session = connection.session;
+    if (!session || typeof this.repository.getGuildSoundboardSounds !== 'function') return;
+    const guildIds = Array.isArray(data.guild_ids)
+      ? [...new Set(data.guild_ids.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    for (const guildId of guildIds) {
+      if (!(await this.repository.isGuildMember(session.userId, guildId))) continue;
+      const sounds = await this.repository.getGuildSoundboardSounds(guildId);
+      this.dispatch(session, 'SOUNDBOARD_SOUNDS', {
+        guild_id: guildId,
+        soundboard_sounds: Array.isArray(sounds) ? sounds : [],
+      });
+    }
+  }
+
+  async requestChannelInfo(connection, data) {
+    const session = connection.session;
+    if (!session || typeof data.guild_id !== 'string'
+      || typeof this.repository.getChannelInfo !== 'function') return;
+    const guildId = String(data.guild_id);
+    if (!(await this.repository.isGuildMember(session.userId, guildId))) return;
+    const channelIds = Array.isArray(data.channel_ids)
+      ? [...new Set(data.channel_ids.map(String).filter((id) => /^[0-9]{1,20}$/.test(id)))].slice(0, 100)
+      : [];
+    if (!channelIds.length) return;
+    const requestedFields = Array.isArray(data.fields)
+      ? [...new Set(data.fields.filter((field) => field === 'status' || field === 'voice_start_time'))]
+      : [];
+    if (!requestedFields.length) return;
+    const channels = await this.repository.getChannelInfo(guildId, channelIds, requestedFields, session.userId);
+    this.dispatch(session, 'CHANNEL_INFO', {
+      guild_id: guildId,
+      channels: Array.isArray(channels) ? channels : [],
+    });
   }
 
   async requestGuildMembers(connection, data) {
@@ -577,9 +651,7 @@ export class OpenCordGateway {
           if (BigInt(row.id) > this.maxKnownMessageId) {
             await this.publishMessage('MESSAGE_CREATE', row);
           }
-        } else if (previous.content !== row.content
-          || String(previous.edited_at ?? '') !== String(row.edited_at ?? '')
-          || Boolean(previous.pinned) !== Boolean(row.pinned)) {
+        } else if (messageFingerprint(previous) !== messageFingerprint(row)) {
           await this.publishMessage('MESSAGE_UPDATE', row);
         }
       }

@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use opencord\authentication;
+use opencord\Community;
 use opencord\DiscordSerializer;
 use opencord\response;
 use opencord\S3Storage;
@@ -212,7 +213,7 @@ return static function (router $router): void {
             ->where('guild_id', $params['guild_id'])
             ->where('user_id', $user->id)
             ->first();
-        if (!$membership || !\opencord\Community::hasPermission($membership, 32)) {
+        if (!$membership || !Community::hasPermission($membership, 32)) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $db->table('guilds')->where('id', $params['guild_id'])->update($updates);
@@ -376,7 +377,7 @@ return static function (router $router): void {
             'verification_level' => 0,
             'default_message_notifications' => 0,
             'explicit_content_filter' => 0,
-            'roles' => \opencord\Community::roles((string)$guild->id),
+            'roles' => Community::roles((string)$guild->id),
             'channels' => $defaultChannel ? [DiscordSerializer::channel($defaultChannel)] : [],
             'emojis' => [],
             'stickers' => [],
@@ -552,37 +553,133 @@ return static function (router $router): void {
         response::json($result);
     });
 
+    $router->patch('/api/v9/guilds/{guild_id}/channels', static function (array $params): void {
+        $user = authentication::requireUser();
+        $body = response::body();
+        $items = array_is_list($body) ? $body : ($body['channels'] ?? []);
+        if (!is_array($items) || count($items) < 1 || count($items) > 100) response::json(['message' => 'channels must contain between 1 and 100 channel updates', 'code' => 50035], 400);
+        global $db;
+        $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
+        if (!$membership || (!Community::hasPermission($membership, 16) && !Community::hasPermission($membership, 8))) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
+        $updates = [];
+        $seen = [];
+        foreach ($items as $item) {
+            if (!is_array($item) || empty($item['id']) || !preg_match('/^[0-9]{1,20}$/', (string)$item['id']) || !isset($item['position'])) {
+                response::json(['message' => 'Each channel update requires a valid id and position', 'code' => 50035], 400);
+            }
+            $channelId = (string)$item['id'];
+            if (isset($seen[$channelId])) response::json(['message' => 'Duplicate channel id in reorder request', 'code' => 50035], 400);
+            $seen[$channelId] = true;
+            $channel = $db->table('channels')->where('id', $channelId)->where('guild_id', $params['guild_id'])->first();
+            if (!$channel) response::notFound();
+            $parentId = array_key_exists('parent_id', $item) ? ($item['parent_id'] === null ? null : (string)$item['parent_id']) : ($channel->parent_id === null ? null : (string)$channel->parent_id);
+            if ($parentId !== null) {
+                $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $params['guild_id'])->first();
+                if (!$parent || (int)$parent->type !== 4 || (int)$channel->type === 4 || $parentId === $channelId) {
+                    response::json(['message' => 'parent_id must reference a category channel in this server', 'code' => 50035], 400);
+                }
+            }
+            $updates[] = ['id' => $channelId, 'position' => max(0, min(100000, (int)$item['position'])), 'parent_id' => $parentId];
+        }
+        $result = [];
+        foreach ($updates as $update) {
+            $db->table('channels')->where('id', $update['id'])->where('guild_id', $params['guild_id'])->update([
+                'position' => $update['position'],
+                'parent_id' => $update['parent_id'],
+            ]);
+            $fresh = $db->table('channels')->where('id', $update['id'])->first();
+            $serialized = DiscordSerializer::channel($fresh, false);
+            $result[] = $serialized;
+            $db->table('gateway_events')->insert([
+                'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $db->table('guild_members')->where('guild_id', $params['guild_id'])->get())),
+                'event_name' => 'CHANNEL_UPDATE',
+                'event_json' => json_encode($serialized, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+        }
+        response::json($result);
+    });
+
     $router->post('/api/v9/guilds/{guild_id}/channels', static function (array $params): void {
         $user = authentication::requireUser();
         $body = response::body();
         $name = trim((string)($body['name'] ?? ''));
         $type = (int)($body['type'] ?? 0);
-        if (!preg_match('/^[a-z0-9_-]{1,100}$/i', $name) || !in_array($type, [0, 2, 4, 5], true)) {
+        if (!preg_match('/^[a-z0-9_-]{1,100}$/i', $name) || !in_array($type, [0, 2, 4, 5, 13, 15, 16], true)) {
             response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
         }
 
         global $db;
         $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
-        if (!$membership || !\opencord\Community::hasPermission($membership, 16)) {
+        if (!$membership || !Community::hasPermission($membership, 16)) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $guild = $db->table('guilds')->where('id', $params['guild_id'])->first();
-        if (!$guild) {
-            response::notFound();
+        if (!$guild) response::notFound();
+
+        $parentId = isset($body['parent_id']) && $body['parent_id'] !== '' ? (string)$body['parent_id'] : null;
+        if ($type === 4 && $parentId !== null) response::json(['message' => 'Category channels cannot have a parent category', 'code' => 50035], 400);
+        if ($parentId !== null) {
+            $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $guild->id)->first();
+            if (!$parent || (int)$parent->type !== 4 || $type === 4) {
+                response::json(['message' => 'parent_id must reference a category in this server', 'code' => 50035], 400);
+            }
+        }
+        $overwriteInputs = $body['permission_overwrites'] ?? [];
+        if (!is_array($overwriteInputs) || count($overwriteInputs) > 100) {
+            response::json(['message' => 'permission_overwrites must be an array of at most 100 items', 'code' => 50035], 400);
+        }
+        $overwrites = [];
+        foreach ($overwriteInputs as $overwrite) {
+            if (!is_array($overwrite)) response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+            $targetId = (string)($overwrite['id'] ?? '');
+            $targetType = (int)($overwrite['type'] ?? -1);
+            $allow = (string)($overwrite['allow'] ?? '0');
+            $deny = (string)($overwrite['deny'] ?? '0');
+            if (!preg_match('/^[0-9]{1,20}$/', $targetId)
+                || !in_array($targetType, [0, 1], true)
+                || !preg_match('/^[0-9]{1,20}$/', $allow)
+                || !preg_match('/^[0-9]{1,20}$/', $deny)) {
+                response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+            }
+            $target = $targetType === 0
+                ? $db->table('guild_roles')->where('guild_id', $guild->id)->where('id', $targetId)->first()
+                : $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $targetId)->first();
+            if (!$target) response::json(['message' => 'Permission overwrite target not found in this server', 'code' => 50035], 400);
+            $key = $targetType . ':' . $targetId;
+            if (isset($overwrites[$key])) response::json(['message' => 'Duplicate permission overwrite target', 'code' => 50035], 400);
+            Community::requirePermissionBitfieldWithinAuthority((string)$guild->id, $membership, $allow);
+            $overwrites[$key] = ['target_id' => $targetId, 'target_type' => $targetType, 'allow_permissions' => $allow, 'deny_permissions' => $deny];
         }
 
         $channelId = $db->table('channels')->insert([
             'guild_id' => $guild->id,
+            'parent_id' => $parentId,
             'type' => $type,
             'position' => (int)($body['position'] ?? 0),
             'name' => $name,
             'topic' => isset($body['topic']) ? mb_substr((string)$body['topic'], 0, 1024) : null,
+            'bitrate' => in_array($type, [2, 13], true) ? max(8000, min(384000, (int)($body['bitrate'] ?? 64000))) : null,
+            'user_limit' => in_array($type, [2, 13], true) ? max(0, min(99, (int)($body['user_limit'] ?? 0))) : 0,
+            'rtc_region' => in_array($type, [2, 13], true) && isset($body['rtc_region']) ? mb_substr((string)$body['rtc_region'], 0, 64) : null,
+            'video_quality_mode' => in_array($type, [2, 13], true) && isset($body['video_quality_mode']) ? max(1, min(2, (int)$body['video_quality_mode'])) : null,
+            'default_auto_archive_duration' => in_array($type, [15, 16], true) ? max(60, min(10080, (int)($body['default_auto_archive_duration'] ?? 1440))) : null,
+            'default_forum_layout' => in_array($type, [15, 16], true) ? max(0, min(2, (int)($body['default_forum_layout'] ?? 0))) : null,
+            'default_sort_order' => in_array($type, [15, 16], true) && isset($body['default_sort_order']) ? max(0, min(1, (int)$body['default_sort_order'])) : null,
+            'default_tag_setting' => in_array($type, [15, 16], true) && ($body['default_tag_setting'] ?? '') === 'match_exactly' ? 'match_exactly' : 'match_some',
+            'flags' => max(0, (int)($body['flags'] ?? 0)),
             'created_at' => date('Y-m-d H:i:s')
         ]);
         $channel = $channelId ? $db->table('channels')->where('id', $channelId)->first() : null;
         if (!$channel) {
             response::json(['message' => 'Channel creation failed', 'code' => 0], 500);
         }
+        foreach ($overwrites as $overwrite) {
+            $db->table('channel_permission_overwrites')->insert(['channel_id' => $channel->id] + $overwrite);
+        }
+        $channel = $db->table('channels')->where('id', $channel->id)->first();
         $members = $db->table('guild_members')->where('guild_id', $params['guild_id'])->get();
         $db->table('gateway_events')->insert([
             'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $members)),
@@ -597,6 +694,7 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
         $body = response::body();
+        global $db;
         $updates = [];
 
         if (array_key_exists('name', $body)) {
@@ -614,6 +712,92 @@ return static function (router $router): void {
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
         }
+        if (array_key_exists('parent_id', $body) && $channel->guild_id !== null) {
+            $parentId = $body['parent_id'] === null || $body['parent_id'] === '' ? null : (string)$body['parent_id'];
+            if ($parentId !== null) {
+                $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $channel->guild_id)->first();
+                if (!$parent || (int)$parent->type !== 4 || (int)$channel->type === 4 || $parentId === (string)$channel->id) {
+                    response::json(['message' => 'parent_id must reference a different category in this server', 'code' => 50035], 400);
+                }
+            }
+            $updates['parent_id'] = $parentId;
+        }
+        $overwriteInputs = null;
+        if (array_key_exists('permission_overwrites', $body)) {
+            if ($channel->guild_id === null || !is_array($body['permission_overwrites']) || count($body['permission_overwrites']) > 100) {
+                response::json(['message' => 'Invalid permission_overwrites', 'code' => 50035], 400);
+            }
+            $overwriteInputs = [];
+            foreach ($body['permission_overwrites'] as $overwrite) {
+                if (!is_array($overwrite)) response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+                $targetId = (string)($overwrite['id'] ?? '');
+                $targetType = (int)($overwrite['type'] ?? -1);
+                $allow = (string)($overwrite['allow'] ?? '0');
+                $deny = (string)($overwrite['deny'] ?? '0');
+                if (!preg_match('/^[0-9]{1,20}$/', $targetId)
+                    || !in_array($targetType, [0, 1], true)
+                    || !preg_match('/^[0-9]{1,20}$/', $allow)
+                    || !preg_match('/^[0-9]{1,20}$/', $deny)) {
+                    response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+                }
+                $target = $targetType === 0
+                    ? $db->table('guild_roles')->where('guild_id', $channel->guild_id)->where('id', $targetId)->first()
+                    : $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $targetId)->first();
+                if (!$target) response::json(['message' => 'Permission overwrite target not found in this server', 'code' => 50035], 400);
+                $key = $targetType . ':' . $targetId;
+                if (isset($overwriteInputs[$key])) response::json(['message' => 'Duplicate permission overwrite target', 'code' => 50035], 400);
+                $overwriteInputs[$key] = ['target_id' => $targetId, 'target_type' => $targetType, 'allow_permissions' => $allow, 'deny_permissions' => $deny];
+            }
+        }
+        if ($channel->guild_id !== null && in_array((int)$channel->type, [2, 13], true)) {
+            if (array_key_exists('bitrate', $body)) {
+                $bitrate = (int)$body['bitrate'];
+                if ($bitrate < 8000 || $bitrate > 384000) response::json(['message' => 'Voice bitrate must be between 8000 and 384000', 'code' => 50035], 400);
+                $updates['bitrate'] = $bitrate;
+            }
+            if (array_key_exists('user_limit', $body)) {
+                $limit = (int)$body['user_limit'];
+                if ($limit < 0 || $limit > 99) response::json(['message' => 'Voice user limit must be between 0 and 99', 'code' => 50035], 400);
+                $updates['user_limit'] = $limit;
+            }
+            if (array_key_exists('rtc_region', $body)) {
+                $region = $body['rtc_region'] === null || $body['rtc_region'] === '' ? null : (string)$body['rtc_region'];
+                if ($region !== null && !preg_match('/^[a-z0-9-]{1,64}$/i', $region)) response::json(['message' => 'Invalid RTC region', 'code' => 50035], 400);
+                $updates['rtc_region'] = $region;
+            }
+            if (array_key_exists('video_quality_mode', $body)) {
+                $mode = (int)$body['video_quality_mode'];
+                if (!in_array($mode, [1, 2], true)) response::json(['message' => 'Invalid video quality mode', 'code' => 50035], 400);
+                $updates['video_quality_mode'] = $mode;
+            }
+        }
+        if ($channel->guild_id !== null && in_array((int)$channel->type, [15, 16], true)) {
+            if (array_key_exists('default_auto_archive_duration', $body)) {
+                $duration = (int)$body['default_auto_archive_duration'];
+                if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid default auto archive duration', 'code' => 50035], 400);
+                $updates['default_auto_archive_duration'] = $duration;
+            }
+            if (array_key_exists('default_reaction_emoji', $body)) {
+                $emoji = $body['default_reaction_emoji'];
+                if ($emoji !== null && (!is_array($emoji) || (empty($emoji['emoji_id']) && empty($emoji['emoji_name'])))) response::json(['message' => 'Invalid default reaction emoji', 'code' => 50035], 400);
+                $updates['default_reaction_emoji_json'] = $emoji === null ? null : json_encode($emoji, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            }
+            if (array_key_exists('default_forum_layout', $body)) {
+                $layout = (int)$body['default_forum_layout'];
+                if (!in_array($layout, [0, 1, 2], true)) response::json(['message' => 'Invalid forum layout', 'code' => 50035], 400);
+                $updates['default_forum_layout'] = $layout;
+            }
+            if (array_key_exists('default_sort_order', $body)) {
+                $sortOrder = $body['default_sort_order'] === null ? null : (int)$body['default_sort_order'];
+                if ($sortOrder !== null && !in_array($sortOrder, [0, 1], true)) response::json(['message' => 'Invalid forum sort order', 'code' => 50035], 400);
+                $updates['default_sort_order'] = $sortOrder;
+            }
+            if (array_key_exists('default_tag_setting', $body)) {
+                $setting = (string)$body['default_tag_setting'];
+                if (!in_array($setting, ['match_some', 'match_exactly'], true)) response::json(['message' => 'Invalid default tag setting', 'code' => 50035], 400);
+                $updates['default_tag_setting'] = $setting;
+            }
+        }
         if ($channel->parent_id !== null) {
             if (array_key_exists('archived', $body)) {
                 $updates['archived'] = !empty($body['archived']) ? 1 : 0;
@@ -625,6 +809,16 @@ return static function (router $router): void {
                 $duration = (int)$body['auto_archive_duration'];
                 if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
                 $updates['auto_archive_duration'] = $duration;
+            }
+            if (array_key_exists('applied_tags', $body)) {
+                if (!is_array($body['applied_tags']) || count($body['applied_tags']) > 20) response::json(['message' => 'Invalid applied tags', 'code' => 50035], 400);
+                $parent = $db->table('channels')->where('id', $channel->parent_id)->first();
+                if (!$parent || !in_array((int)$parent->type, [15, 16], true)) response::json(['message' => 'Applied tags are only valid in forum threads', 'code' => 50035], 400);
+                $tagIds = array_values(array_unique(array_map('strval', $body['applied_tags'])));
+                foreach ($tagIds as $tagId) {
+                    if (!$db->table('channel_forum_tags')->where('channel_id', $parent->id)->where('id', $tagId)->first()) response::json(['message' => 'A selected tag does not belong to this forum', 'code' => 50035], 400);
+                }
+                $updates['applied_tags_json'] = $tagIds ? json_encode($tagIds) : null;
             }
         }
         if (array_key_exists('icon', $body) && $channel->guild_id === null && (int)$channel->type === 3) {
@@ -638,24 +832,42 @@ return static function (router $router): void {
                 }
             }
         }
-        if (!$updates) {
+        if (!$updates && $overwriteInputs === null) {
             response::json(DiscordSerializer::channel($channel, true, (string)$user->id));
         }
 
-        global $db;
         if ($channel->guild_id !== null) {
             $membership = $db->table('guild_members')
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
-                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            $effectivePermissions = DiscordSerializer::effectiveChannelPermissions($channel, $user);
+            $isThreadOwner = $channel->parent_id !== null && (string)($channel->thread_owner_id ?? '') === (string)$user->id;
+            $canManage = $membership && (
+                ($effectivePermissions & 16) === 16
+                || ($effectivePermissions & 8) === 8
+                || ($channel->parent_id !== null && ($effectivePermissions & 17179869184) === 17179869184)
+                || $isThreadOwner
+            );
+            if (!$canManage) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            if ($overwriteInputs !== null) {
+                foreach ($overwriteInputs as $overwrite) {
+                    Community::requirePermissionBitfieldWithinAuthority((string)$channel->guild_id, $membership, (string)$overwrite['allow_permissions']);
+                }
             }
         } elseif ((int)$channel->type !== 3) {
             response::json(['message' => 'Direct message channels cannot be renamed', 'code' => 50013], 403);
         }
 
-        $db->table('channels')->where('id', $channel->id)->update($updates);
+        if ($updates) {
+            $db->table('channels')->where('id', $channel->id)->update($updates);
+        }
+        if ($overwriteInputs !== null) {
+            $db->table('channel_permission_overwrites')->where('channel_id', $channel->id)->delete();
+            foreach ($overwriteInputs as $overwrite) {
+                $db->table('channel_permission_overwrites')->insert(['channel_id' => $channel->id] + $overwrite);
+            }
+        }
         $fresh = $db->table('channels')->where('id', $channel->id)->first();
         if ($fresh->guild_id !== null) {
             $members = $db->table('guild_members')->where('guild_id', $fresh->guild_id)->get();
@@ -694,7 +906,7 @@ return static function (router $router): void {
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
+            if (!$membership || (!Community::hasPermission($membership, 16) && !Community::hasPermission($membership, 8))) {
                 response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
             }
             $db->table('messages')->where('channel_id', $channel->id)->delete();
@@ -709,6 +921,17 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
         response::json(DiscordSerializer::channel($channel, true, (string)$user->id));
+    });
+
+    $router->get('/api/v9/channels/{channel_id}/messages/{message_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $serialized = DiscordSerializer::message($message, (string)$user->id);
+        if ($serialized === null) response::notFound();
+        response::json($serialized);
     });
 
     $router->get('/api/v9/channels/{channel_id}/messages', static function (array $params): void {
@@ -771,6 +994,14 @@ return static function (router $router): void {
                 if (!$pending || (string)$pending->client_id !== (string)($attachment['id'] ?? '')) {
                     response::json(['message' => 'Attachment upload is invalid or expired', 'code' => 50035], 400);
                 }
+                try {
+                    if (!S3Storage::objectExists((string)$pending->object_key, (int)$pending->file_size)) {
+                        response::json(['message' => 'Attachment upload is missing or has an unexpected size', 'code' => 50035], 400);
+                    }
+                } catch (Throwable $error) {
+                    error_log('OpenCord attachment verification failed: ' . $error->getMessage());
+                    response::json(['message' => 'Could not verify the uploaded attachment', 'code' => 0], 503);
+                }
                 $attachmentUploads[] = ['pending' => $pending, 'description' => isset($attachment['description']) ? mb_substr((string)$attachment['description'], 0, 1024) : null];
             }
         }
@@ -803,6 +1034,7 @@ return static function (router $router): void {
                 'size' => (int)$pending->file_size,
                 'url' => (string)$pending->public_url,
                 'proxy_url' => (string)$pending->public_url,
+                'object_key' => (string)$pending->object_key,
             ]);
             $db->table('pending_uploads')->where('id', $pending->id)->delete();
         }
@@ -884,6 +1116,17 @@ return static function (router $router): void {
         if ((string)$message->author_id !== (string)$user->id) {
             response::json(['message' => 'You can only delete your own messages', 'code' => 50013], 403);
         }
+        $attachments = $db->table('message_attachments')->where('message_id', $message->id)->get();
+        foreach ($attachments as $attachment) {
+            if (!empty($attachment->object_key)) {
+                try {
+                    S3Storage::deleteObject((string)$attachment->object_key);
+                } catch (Throwable $error) {
+                    error_log('OpenCord message attachment deletion failed: ' . $error->getMessage());
+                    response::json(['message' => 'Could not remove message attachment storage', 'code' => 0], 503);
+                }
+            }
+        }
         $db->table('message_attachments')->where('message_id', $message->id)->delete();
         $db->table('message_mentions')->where('message_id', $message->id)->delete();
         $db->table('message_polls')->where('message_id', $message->id)->delete();
@@ -913,7 +1156,15 @@ return static function (router $router): void {
             response::json(['message' => 'files must contain between 1 and 10 upload descriptors', 'code' => 50035], 400);
         }
         global $db;
-        $db->table('pending_uploads')->where('expires_at', '<', date('Y-m-d H:i:s'))->delete();
+        $expiredUploads = $db->table('pending_uploads')->where('expires_at', '<', date('Y-m-d H:i:s'))->get();
+        foreach ($expiredUploads as $expired) {
+            try {
+                S3Storage::deleteObject((string)$expired->object_key);
+                $db->table('pending_uploads')->where('id', $expired->id)->delete();
+            } catch (Throwable $error) {
+                error_log('OpenCord expired upload cleanup failed: ' . $error->getMessage());
+            }
+        }
         $uploads = [];
         foreach (array_values($files) as $index => $file) {
             if (!is_array($file)) response::json(['message' => 'Invalid attachment descriptor', 'code' => 50035], 400);
@@ -948,5 +1199,30 @@ return static function (router $router): void {
             $uploads[] = ['id' => $clientId, 'upload_url' => $signed['url'], 'upload_filename' => $key];
         }
         response::json(['attachments' => $uploads]);
+    });
+    $router->delete('/api/v9/attachments/{attachment_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        global $db;
+        $attachment = $db->table('message_attachments')->where('id', $params['attachment_id'])->first();
+        if (!$attachment) response::notFound();
+        $message = $db->table('messages')->where('id', $attachment->message_id)->first();
+        if (!$message) response::notFound();
+        $channel = DiscordSerializer::requireChannel((string)$message->channel_id, $user);
+        if ((string)$message->author_id !== (string)$user->id) {
+            $permissions = DiscordSerializer::effectiveChannelPermissions($channel, $user);
+            if (($permissions & 8192) !== 8192 && ($permissions & 8) !== 8) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        if (!empty($attachment->object_key)) {
+            try {
+                S3Storage::deleteObject((string)$attachment->object_key);
+            } catch (Throwable $error) {
+                error_log('OpenCord attachment deletion failed: ' . $error->getMessage());
+                response::json(['message' => 'Could not remove attachment storage', 'code' => 0], 503);
+            }
+        }
+        $db->table('message_attachments')->where('id', $attachment->id)->delete();
+        http_response_code(204); exit;
     });
 };

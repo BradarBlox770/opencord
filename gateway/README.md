@@ -15,6 +15,8 @@ O alvo deste repositório é o cliente web incluído no snapshot local do OpenCo
 - `RESUME` (`OP 6`), `INVALID_SESSION` (`OP 9`), histórico limitado de dispatches e retomada dentro da janela configurada.
 - `PRESENCE_UPDATE` (`OP 3`) com propagação para amigos e usuários que compartilham guilds.
 - `REQUEST_GUILD_MEMBERS` (`OP 8`) e resposta `GUILD_MEMBERS_CHUNK`, com filtros por IDs, busca por prefixo de username, nonce e presenças online quando solicitadas.
+- `REQUEST_SOUNDBOARD_SOUNDS` (`OP 31`) consulta sons persistidos de cada guild e responde `SOUNDBOARD_SOUNDS`.
+- `REQUEST_CHANNEL_INFO` (`OP 43`) consulta os campos solicitados de canais de voz e responde `CHANNEL_INFO` com status e horário de início da sessão de voz.
 - Assinaturas de guild (`OP 14` e `OP 37`) aceitas para o fluxo básico, já que os membros da guild são enviados no `GUILD_CREATE`.
 - Publicação de `MESSAGE_CREATE`, `MESSAGE_UPDATE` e `MESSAGE_DELETE` observando a tabela `messages`. Isso permite que mensagens inseridas pelo backend REST PHP cheguem aos clientes conectados sem acoplar o PHP ao processo Node.
 - Compressão `zlib-stream` persistente por conexão, com `Z_SYNC_FLUSH` entre pacotes, compatível com o modo escolhido pelo cliente web capturado.
@@ -121,16 +123,16 @@ Os testes exercitam o protocolo com sockets simulados e usam o zlib nativo do No
 
 ## Limites conhecidos
 
-A compatibilidade está focada no fluxo que permite entrar, carregar a estrutura de guilds/DMs, manter a sessão e receber mensagens. Ainda não estão implementados como subsistemas completos:
+A compatibilidade cobre o fluxo de login, bootstrap de guilds/DMs, sessões, presença, mensagens e alguns pedidos de metadados de voz/soundboard. Ainda não estão implementados como subsistemas completos:
 
 - Voz, RTC, chamadas e compartilhamento de tela/stream.
-- Fluxos de aplicações/comandos, interações, soundboard e recursos avançados de atividades.
+- Execução de interações de aplicações/bots e recursos avançados de atividades. A leitura da soundboard de guild e seus requests já existe, mas envio de áudio/RTP não é transportado pelo Gateway.
 - Todos os eventos de mutação de guilds, canais, membros, cargos, convites, threads e permissões em tempo real.
 - Todos os modos de carregamento lazy e paginação de membros de guilds grandes.
 - Persistência completa de presença, status de dispositivo e atividades entre reinícios.
 - Eventos de digitação e sincronização completa de leitura/notificações.
 
-As alterações de mensagens são descobertas por polling do banco, com atraso típico próximo de `MESSAGE_POLL_INTERVAL_MS`. Para uma implantação de alta escala, o polling deve ser substituído por uma fila/event bus compartilhado pelo backend PHP e pelo Gateway.
+As alterações de mensagens são descobertas por polling do banco, com atraso típico próximo de `MESSAGE_POLL_INTERVAL_MS`. Para uma implantação de alta escala, o polling deve ser substituído por uma fila/event bus compartilhado pelo backend PHP e pelo Gateway. O servidor não retransmite mídia de voz, vídeo ou compartilhamento de tela.
 
 ## Estrutura
 
@@ -151,3 +153,6 @@ opencord-gateway/
 ├── package.json
 └── README.md
 ```
+
+
+Voice safety: voice joins require effective `VIEW_CHANNEL` and `CONNECT` permissions, including category/channel overwrites. A stale device disconnect cannot clear a newer device's voice state.

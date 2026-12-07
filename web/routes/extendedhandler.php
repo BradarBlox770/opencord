@@ -5,6 +5,7 @@ use opencord\authentication;
 use opencord\Community;
 use opencord\DiscordSerializer;
 use opencord\MediaStorage;
+use opencord\S3Storage;
 use opencord\response;
 use opencord\router;
 
@@ -131,6 +132,30 @@ return static function (router $router): void {
         ];
         response::json($result);
     });
+    $router->post('/api/v9/read-states/ack-bulk', static function (): void {
+        $user = authentication::requireUser();
+        $body = response::body();
+        $entries = $body['read_states'] ?? $body['entries'] ?? [];
+        if (!is_array($entries) || count($entries) > 100) response::json(['message' => 'read_states must contain at most 100 entries', 'code' => 50035], 400);
+        global $db;
+        $updated = [];
+        foreach ($entries as $entry) {
+            if (!is_array($entry) || empty($entry['channel_id']) || !preg_match('/^[0-9]{1,20}$/', (string)$entry['channel_id'])) {
+                response::json(['message' => 'Invalid read state entry', 'code' => 50035], 400);
+            }
+            $channel = DiscordSerializer::requireChannel((string)$entry['channel_id'], $user);
+            $messageId = isset($entry['message_id']) ? (string)$entry['message_id'] : (isset($entry['last_message_id']) ? (string)$entry['last_message_id'] : null);
+            if ($messageId !== null && !preg_match('/^[0-9]{1,20}$/', $messageId)) response::json(['message' => 'Invalid read-state message id', 'code' => 50035], 400);
+            if ($messageId !== null && !$db->table('messages')->where('id', $messageId)->where('channel_id', $channel->id)->first()) response::notFound();
+            $existing = $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->first();
+            $values = ['last_message_id' => $messageId, 'mention_count' => 0];
+            if ($existing) $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update($values);
+            else $db->table('channel_read_states')->insert(['user_id' => $user->id, 'channel_id' => $channel->id] + $values);
+            $updated[] = ['channel_id' => (string)$channel->id, 'last_message_id' => $messageId];
+        }
+        response::json(['read_states' => $updated]);
+    });
+
     $router->post('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
         $user = authentication::requireUser(); global $db;
         $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); $body = response::body();
@@ -142,6 +167,51 @@ return static function (router $router): void {
         else $db->table('channel_read_states')->insert(['user_id' => $user->id, 'channel_id' => $channel->id] + $data);
         response::json(['token' => $messageId, 'last_message_id' => $messageId]);
     });
+    $router->get('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $state = $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->first();
+        response::json($state ? [
+            'channel_id' => (string)$channel->id,
+            'last_message_id' => $state->last_message_id === null ? null : (string)$state->last_message_id,
+            'mention_count' => (int)$state->mention_count,
+            'last_pin_timestamp' => $state->last_pin_timestamp ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$state->last_pin_timestamp)) : null,
+        ] : ['channel_id' => (string)$channel->id, 'last_message_id' => null, 'mention_count' => 0, 'last_pin_timestamp' => null]);
+    });
+    $router->patch('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        $body = response::body();
+        $messageId = isset($body['message_id']) ? (string)$body['message_id'] : null;
+        global $db;
+        if ($messageId !== null && !$db->table('messages')->where('id', $messageId)->where('channel_id', $channel->id)->first()) response::notFound();
+        $existing = $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->first();
+        $data = ['last_message_id' => $messageId, 'mention_count' => 0];
+        if ($existing) $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update($data);
+        else $db->table('channel_read_states')->insert(['user_id' => $user->id, 'channel_id' => $channel->id] + $data);
+        response::json(['token' => $messageId, 'last_message_id' => $messageId]);
+    });
+    $router->delete('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->delete();
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/users/@me/mentions', static function (): void {
+        $user = authentication::requireUser();
+        global $db;
+        $rows = $db->table('message_mentions')->where('mentioned_user_id', $user->id)->get();
+        foreach ($rows as $row) {
+            if (!$db->table('user_mention_dismissals')->where('user_id', $user->id)->where('message_id', $row->message_id)->first()) {
+                $db->table('user_mention_dismissals')->insert(['user_id' => $user->id, 'message_id' => $row->message_id]);
+            }
+        }
+        http_response_code(204); exit;
+    });
+
     $router->post('/api/v9/channels/{channel_id}/messages/{message_id}/ack', static function (array $p): void {
         $user = authentication::requireUser(); global $db;
         $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
@@ -178,102 +248,675 @@ return static function (router $router): void {
 
     // Message search is scoped to channels the current user can actually read.
     $router->get('/api/v9/channels/{channel_id}/messages/search', static function (array $p): void {
-        $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); global $db;
-        $query = trim((string)($_GET['content'] ?? $_GET['q'] ?? ''));
-        if ($query === '' || mb_strlen($query) > 200) response::json(['message' => 'A valid search query is required', 'code' => 50035], 400);
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        $queryText = trim((string)($_GET['content'] ?? $_GET['q'] ?? ''));
+        $authorId = isset($_GET['author_id']) ? (string)$_GET['author_id'] : '';
+        $has = $_GET['has'] ?? [];
+        if (is_string($has)) $has = preg_split('/[,;]/', $has, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if (!is_array($has)) $has = [];
+        $has = array_values(array_unique(array_map('strtolower', array_map('strval', $has))));
+        $allowedHas = ['link', 'embed', 'file', 'image', 'video', 'audio', 'sticker', 'poll'];
+        foreach ($has as $flag) if (!in_array($flag, $allowedHas, true)) response::json(['message' => 'Unsupported search filter', 'code' => 50035], 400);
+        if ($queryText === '' && $authorId === '' && !$has && empty($_GET['pinned'])) response::json(['message' => 'At least one search filter is required', 'code' => 50035], 400);
+        if (mb_strlen($queryText) > 200 || ($authorId !== '' && !preg_match('/^[0-9]{1,20}$/', $authorId))) response::json(['message' => 'Invalid search filter', 'code' => 50035], 400);
+        global $db;
+        $query = $db->table('messages')->where('channel_id', $channel->id);
+        if ($queryText !== '') $query->where('content', 'LIKE', '%' . addcslashes($queryText, '%_\\') . '%');
+        if ($authorId !== '') $query->where('author_id', $authorId);
+        if (!empty($_GET['pinned'])) $query->where('pinned', 1);
+        if (!empty($_GET['before']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['before'])) $query->where('id', '<', (string)$_GET['before']);
+        if (!empty($_GET['after']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['after'])) $query->where('id', '>', (string)$_GET['after']);
         $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
-        $rows = $db->table('messages')->where('channel_id', $channel->id)->where('content', 'LIKE', '%' . addcslashes($query, '%_') . '%')->orderBy('id', 'desc')->limit($limit)->get();
+        $order = strtolower((string)($_GET['sort_order'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+        $fetchLimit = $has ? min(500, $limit * 5 + 1) : $limit + 1;
+        $rows = $query->orderBy('id', $order)->limit($fetchLimit)->get();
+        $candidatesMore = count($rows) > $fetchLimit - 1;
+        $matchesHas = static function (object $row) use ($has, $db): bool {
+            foreach ($has as $flag) {
+                if ($flag === 'link' && !preg_match('#https?://\\S+#i', (string)$row->content)) return false;
+                if ($flag === 'embed' && (!$row->embeds_json || !json_decode((string)$row->embeds_json, true))) return false;
+                if ($flag === 'sticker' && (!$row->sticker_items_json || !json_decode((string)$row->sticker_items_json, true))) return false;
+                if ($flag === 'poll' && !$db->table('message_polls')->where('message_id', $row->id)->first()) return false;
+                if (in_array($flag, ['file', 'image', 'video', 'audio'], true)) {
+                    $attachments = $db->table('message_attachments')->where('message_id', $row->id)->get();
+                    $found = false;
+                    foreach ($attachments as $attachment) {
+                        $type = strtolower((string)($attachment->content_type ?? ''));
+                        if ($flag === 'file' || str_starts_with($type, $flag . '/')) { $found = true; break; }
+                    }
+                    if (!$found) return false;
+                }
+            }
+            return true;
+        };
+        $filtered = [];
+        foreach ($rows as $row) if ($matchesHas($row)) $filtered[] = $row;
+        $hasMore = count($filtered) > $limit || ($has && $candidatesMore);
+        if (count($filtered) > $limit) $filtered = array_slice($filtered, 0, $limit);
         $messages = [];
-        foreach ($rows as $row) { $serialized = DiscordSerializer::message($row, (string)$user->id); if ($serialized) $messages[] = $serialized; }
-        response::json(['messages' => $messages, 'total_results' => count($messages), 'analytics_id' => null]);
+        foreach ($filtered as $row) {
+            $serialized = DiscordSerializer::message($row, (string)$user->id);
+            if ($serialized) $messages[] = $serialized;
+        }
+        response::json(['messages' => $messages, 'total_results' => count($messages), 'analytics_id' => null, 'has_more' => $hasMore]);
+    });;
+
+    // Thread and forum API contracts. All lookups are scoped to a readable parent channel.
+    $serializeThreadMember = static function (object $row, string $threadId): array {
+        return [
+            'id' => $threadId,
+            'user_id' => (string)$row->user_id,
+            'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$row->joined_at)),
+            'flags' => (int)($row->flags ?? 0),
+        ];
+    };
+    $serializeThreadMembers = static function (array $threadIds) use ($serializeThreadMember): array {
+        global $db;
+        if (!$threadIds) return [];
+        $rows = $db->table('thread_members')->whereIn('channel_id', $threadIds)->orderBy('joined_at', 'asc')->get();
+        $members = [];
+        foreach ($rows as $row) $members[] = $serializeThreadMember($row, (string)$row->channel_id);
+        return $members;
+    };
+    $canManageThread = static function (object $thread, object $user): bool {
+        if ((string)($thread->thread_owner_id ?? '') === (string)$user->id) return true;
+        if ($thread->guild_id === null || $thread->parent_id === null) return false;
+        global $db;
+        $parent = $db->table('channels')->where('id', $thread->parent_id)->where('guild_id', $thread->guild_id)->first();
+        if (!$parent) return false;
+        $permissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        return ($permissions & 17179869184) === 17179869184 || ($permissions & 8) === 8;
+    };
+    $archiveCursor = static function (object $query, string $direction, string $cursor): void {
+        $cursor = trim($cursor);
+        if ($cursor === '') return;
+        $timestamp = strtotime($cursor);
+        if ($timestamp !== false && preg_match('/[T:\-]/', $cursor)) {
+            $query->where('archived_at', $direction === 'before' ? '<' : '>', date('Y-m-d H:i:s', $timestamp));
+        } elseif (preg_match('/^[0-9]{1,20}$/', $cursor)) {
+            $query->where('id', $direction === 'before' ? '<' : '>', $cursor);
+        }
+    };
+
+    $router->get('/api/v9/channels/{channel_id}/threads', static function (array $p) use ($requireChannel, $serializeThreadMembers): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        global $db;
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 100)));
+        $query = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 0);
+        if (!empty($_GET['before'])) $query->where('id', '<', (string)$_GET['before']);
+        if (!empty($_GET['after'])) $query->where('id', '>', (string)$_GET['after']);
+        $rows = $query->orderBy('id', 'desc')->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        $threads = [];
+        $ids = [];
+        foreach ($rows as $row) {
+            if ((int)$row->type === 12 && !$db->table('thread_members')->where('channel_id', $row->id)->where('user_id', $user->id)->first()) {
+                $parentPermissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+                if (($parentPermissions & 17179869184) !== 17179869184 && ($parentPermissions & 8) !== 8) continue;
+            }
+            $threads[] = DiscordSerializer::channel($row);
+            $ids[] = (string)$row->id;
+        }
+        response::json(['threads' => $threads, 'members' => $serializeThreadMembers($ids), 'has_more' => $hasMore]);
     });
 
-    // Thread channels are first-class channel records with parent and archive metadata.
-    $router->get('/api/v9/channels/{channel_id}/threads', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $parent = $requireChannel($p['channel_id'], $user); global $db;
-        $rows = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 0)->orderBy('id', 'desc')->get();
-        $threads = array_map(static fn ($row): array => DiscordSerializer::channel($row), $rows);
-        response::json(['threads' => $threads, 'members' => []]);
-    });
     $router->post('/api/v9/channels/{channel_id}/threads', static function (array $p) use ($requireChannel, $queue): void {
-        $user = authentication::requireUser(); $parent = $requireChannel($p['channel_id'], $user); $body = response::body(); global $db;
-        if ($parent->guild_id === null || !in_array((int)$parent->type, [0, 5, 15, 16], true)) response::json(['message' => 'Threads require a guild text, announcement, or forum channel', 'code' => 50083], 400);
-        $guildMember = $db->table('guild_members')->where('guild_id', $parent->guild_id)->where('user_id', $user->id)->first();
-        if (!$guildMember) response::notFound();
-        $name = trim((string)($body['name'] ?? '')); if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400);
-        $type = (int)($body['type'] ?? 11); if (!in_array($type, [10, 11, 12], true)) $type = 11;
-        $duration = (int)($body['auto_archive_duration'] ?? 1440); if (!in_array($duration, [60, 1440, 4320, 10080], true)) $duration = 1440;
-        $db->table('channels')->insert([
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        $body = response::body();
+        global $db;
+        if ($parent->guild_id === null || !in_array((int)$parent->type, [0, 5, 15, 16], true)) {
+            response::json(['message' => 'Threads require a guild text, announcement, forum, or media channel', 'code' => 50083], 400);
+        }
+        $member = Community::requireMembership((string)$parent->guild_id, $user)[1];
+        if (!DiscordSerializer::canSendMessage($parent, $user)) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        $name = trim((string)($body['name'] ?? ''));
+        if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400);
+        $isForum = in_array((int)$parent->type, [15, 16], true);
+        $type = $isForum ? 11 : (int)($body['type'] ?? 11);
+        if (!in_array($type, [10, 11, 12], true)) response::json(['message' => 'Invalid thread type', 'code' => 50035], 400);
+        $requiredPermission = $type === 12 ? 68719476736 : 34359738368;
+        $parentPermissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        if (($parentPermissions & $requiredPermission) !== $requiredPermission && ($parentPermissions & 8) !== 8) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
+        $duration = (int)($body['auto_archive_duration'] ?? ($parent->default_auto_archive_duration ?? 1440));
+        if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
+        $appliedTags = $body['applied_tags'] ?? [];
+        if (!is_array($appliedTags) || count($appliedTags) > 20) response::json(['message' => 'Invalid applied tags', 'code' => 50035], 400);
+        $appliedTags = array_values(array_unique(array_map('strval', $appliedTags)));
+        if ($appliedTags && !$isForum) response::json(['message' => 'Applied tags are only valid in forum channels', 'code' => 50035], 400);
+        foreach ($appliedTags as $tagId) {
+            if (!$db->table('channel_forum_tags')->where('channel_id', $parent->id)->where('id', $tagId)->first()) {
+                response::json(['message' => 'A selected forum tag does not belong to this channel', 'code' => 50035], 400);
+            }
+        }
+        $starter = isset($body['message']) && is_array($body['message']) ? $body['message'] : [];
+        if ($isForum && !$starter) response::json(['message' => 'Forum posts require a starter message', 'code' => 50035], 400);
+        $content = (string)($starter['content'] ?? '');
+        $embeds = isset($starter['embeds']) && is_array($starter['embeds']) ? array_slice($starter['embeds'], 0, 10) : [];
+        $components = isset($starter['components']) && is_array($starter['components']) ? array_slice($starter['components'], 0, 5) : [];
+        if ($starter && trim($content) === '' && !$embeds && !$components && empty($starter['attachments']) && empty($starter['poll']) && empty($starter['sticker_ids'])) {
+            response::json(['message' => 'A starter message must contain content, embeds, components, attachments, stickers, or a poll', 'code' => 50035], 400);
+        }
+        if (mb_strlen($content) > 2000) response::json(['message' => 'Starter message content is too long', 'code' => 50035], 400);
+        $starterUploads = [];
+        if (isset($starter['attachments'])) {
+            if (!is_array($starter['attachments']) || count($starter['attachments']) > 10) response::json(['message' => 'Invalid starter attachments', 'code' => 50035], 400);
+            foreach ($starter['attachments'] as $attachment) {
+                if (!is_array($attachment) || empty($attachment['uploaded_filename'])) response::json(['message' => 'Starter attachment upload has not completed', 'code' => 50035], 400);
+                $pending = $db->table('pending_uploads')
+                    ->where('object_key', (string)$attachment['uploaded_filename'])
+                    ->where('user_id', $user->id)
+                    ->where('channel_id', $parent->id)
+                    ->where('expires_at', '>', date('Y-m-d H:i:s'))
+                    ->first();
+                if (!$pending || (string)$pending->client_id !== (string)($attachment['id'] ?? '')) response::json(['message' => 'Starter attachment upload is invalid or expired', 'code' => 50035], 400);
+                try {
+                    if (!S3Storage::objectExists((string)$pending->object_key, (int)$pending->file_size)) response::json(['message' => 'Starter attachment is missing or has an unexpected size', 'code' => 50035], 400);
+                } catch (Throwable $error) {
+                    error_log('OpenCord forum attachment verification failed: ' . $error->getMessage());
+                    response::json(['message' => 'Could not verify the starter attachment', 'code' => 0], 503);
+                }
+                $starterUploads[] = ['pending' => $pending, 'description' => isset($attachment['description']) ? mb_substr((string)$attachment['description'], 0, 1024) : null];
+            }
+        }
+        $starterPoll = null;
+        if (isset($starter['poll'])) {
+            $poll = $starter['poll'];
+            if (!is_array($poll)) response::json(['message' => 'Invalid starter poll', 'code' => 50035], 400);
+            $question = trim((string)($poll['question']['text'] ?? ''));
+            $answersInput = $poll['answers'] ?? [];
+            if ($question === '' || mb_strlen($question) > 300 || !is_array($answersInput) || count($answersInput) < 2 || count($answersInput) > 10) response::json(['message' => 'Invalid poll question or answers', 'code' => 50035], 400);
+            $answers = [];
+            foreach (array_values($answersInput) as $index => $answer) {
+                $answerText = trim((string)($answer['poll_media']['text'] ?? $answer['text'] ?? ''));
+                if ($answerText === '' || mb_strlen($answerText) > 55) response::json(['message' => 'Poll answers must contain 1 to 55 characters', 'code' => 50035], 400);
+                $answers[] = ['answer_id' => $index + 1, 'text' => $answerText, 'poll_media' => ['text' => $answerText, 'emoji' => $answer['poll_media']['emoji'] ?? null]];
+            }
+            $starterPoll = [
+                'question_text' => $question,
+                'answers_json' => json_encode($answers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'duration_hours' => max(1, min(168, (int)($poll['duration'] ?? 24))),
+                'allow_multiselect' => !empty($poll['allow_multiselect']) ? 1 : 0,
+                'layout_type' => (int)($poll['layout_type'] ?? 1),
+            ];
+        }
+
+        $threadId = $db->table('channels')->insert([
+            'guild_id' => $parent->guild_id,
+            'parent_id' => $parent->id,
+            'thread_owner_id' => $user->id,
+            'type' => $type,
+            'name' => $name,
+            'topic' => null,
+            'position' => 0,
+            'nsfw' => (int)$parent->nsfw,
+            'auto_archive_duration' => $duration,
+            'archived' => 0,
+            'locked' => 0,
+            'invitable' => array_key_exists('invitable', $body) ? (!empty($body['invitable']) ? 1 : 0) : 1,
+            'applied_tags_json' => $appliedTags ? json_encode($appliedTags) : null,
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+        $thread = $threadId ? $db->table('channels')->where('id', $threadId)->first() : null;
+        if (!$thread) response::json(['message' => 'Thread creation failed', 'code' => 0], 500);
+        $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $user->id]);
+        $messageData = null;
+        if ($starter) {
+            $messageId = $db->table('messages')->insert([
+                'channel_id' => $thread->id,
+                'guild_id' => $parent->guild_id,
+                'author_id' => $user->id,
+                'content' => $content,
+                'embeds_json' => $embeds ? json_encode($embeds, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
+                'components_json' => $components ? json_encode($components, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
+                'flags' => (int)($starter['flags'] ?? 0),
+                'message_reference_json' => !empty($starter['message_reference']) ? json_encode($starter['message_reference']) : null,
+                'sticker_items_json' => isset($starter['sticker_ids']) && is_array($starter['sticker_ids']) ? json_encode(array_map(static fn ($id): array => ['id' => (string)$id, 'name' => null, 'format_type' => null], $starter['sticker_ids'])) : null,
+                'allowed_mentions_json' => !empty($starter['allowed_mentions']) && is_array($starter['allowed_mentions']) ? json_encode($starter['allowed_mentions']) : null,
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            if (!$messageId) response::json(['message' => 'Thread starter message creation failed', 'code' => 0], 500);
+            foreach ($starterUploads as $upload) {
+                $pending = $upload['pending'];
+                $db->table('message_attachments')->insert([
+                    'message_id' => $messageId,
+                    'filename' => (string)$pending->filename,
+                    'description' => $upload['description'],
+                    'content_type' => (string)$pending->content_type,
+                    'size' => (int)$pending->file_size,
+                    'url' => (string)$pending->public_url,
+                    'proxy_url' => (string)$pending->public_url,
+                    'object_key' => (string)$pending->object_key,
+                ]);
+                $db->table('pending_uploads')->where('id', $pending->id)->delete();
+            }
+            if ($starterPoll !== null) {
+                $db->table('message_polls')->insert(['message_id' => $messageId, 'expires_at' => date('Y-m-d H:i:s', time() + $starterPoll['duration_hours'] * 3600)] + $starterPoll);
+            }
+            $db->table('channels')->where('id', $thread->id)->update(['last_message_id' => $messageId]);
+            if (preg_match_all('/<@!?([0-9]{1,20})>/', $content, $mentionMatches)) {
+                foreach (array_unique($mentionMatches[1]) as $mentionedId) {
+                    if ($db->table('users')->where('id', $mentionedId)->first()) $db->table('message_mentions')->insert(['message_id' => $messageId, 'mentioned_user_id' => $mentionedId]);
+                }
+            }
+            $message = $db->table('messages')->where('id', $messageId)->first();
+            $messageData = DiscordSerializer::message($message, (string)$user->id);
+        }
+        $thread = $db->table('channels')->where('id', $thread->id)->first();
+        $serialized = DiscordSerializer::channel($thread);
+        $serialized['thread_metadata']['create_timestamp'] = gmdate('Y-m-d\TH:i:s.000\Z');
+        if ($messageData !== null) $serialized['message'] = $messageData;
+        $audience = array_map(static fn ($m): string => (string)$m->user_id, $db->table('guild_members')->where('guild_id', $parent->guild_id)->get());
+        $queue($audience, 'THREAD_CREATE', $serialized);
+        response::json($serialized, 201);
+    });
+
+    $router->post('/api/v9/channels/{channel_id}/messages/{message_id}/threads', static function (array $p) use ($requireChannel, $queue): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        global $db;
+        $starter = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $parent->id)->first();
+        if (!$starter || $parent->guild_id === null) response::notFound();
+        Community::requireMembership((string)$parent->guild_id, $user);
+        $parentPermissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        if (($parentPermissions & 34359738368) !== 34359738368 && ($parentPermissions & 8) !== 8) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
+        $body = response::body();
+        $name = trim((string)($body['name'] ?? ''));
+        if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400);
+        $duration = (int)($body['auto_archive_duration'] ?? 1440);
+        if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
+        $threadId = $db->table('channels')->insert([
             'guild_id' => $parent->guild_id, 'parent_id' => $parent->id, 'thread_owner_id' => $user->id,
-            'type' => $type, 'name' => $name, 'topic' => null, 'position' => 0, 'nsfw' => (int)$parent->nsfw,
+            'type' => 11, 'name' => $name, 'position' => 0, 'nsfw' => (int)$parent->nsfw,
             'auto_archive_duration' => $duration, 'archived' => 0, 'locked' => 0, 'invitable' => 1,
             'created_at' => date('Y-m-d H:i:s'),
         ]);
-        $thread = $db->table('channels')->where('parent_id', $parent->id)->where('thread_owner_id', $user->id)->orderBy('id', 'desc')->first();
-        if (!$db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->first()) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $user->id]);
-        $serialized = DiscordSerializer::channel($thread);
-        $serialized['thread_metadata'] = ['archived' => false, 'auto_archive_duration' => $duration, 'archive_timestamp' => null, 'locked' => false, 'invitable' => true, 'create_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z')];
-        $queue(array_map(static fn ($m): string => (string)$m->user_id, $db->table('guild_members')->where('guild_id', $parent->guild_id)->get()), 'THREAD_CREATE', $serialized);
-        response::json($serialized, 201);
-    });
-    $router->post('/api/v9/channels/{channel_id}/messages/{message_id}/threads', static function (array $p) use ($requireChannel, $queue): void {
-        $user = authentication::requireUser(); $parent = $requireChannel($p['channel_id'], $user); $body = response::body(); global $db;
-        $starter = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $parent->id)->first(); if (!$starter) response::notFound();
-        if ($parent->guild_id === null) response::notFound();
-        $member = Community::requireMembership((string)$parent->guild_id, $user)[1];
-        if (!Community::hasPermission($member, 1024) || !Community::hasPermission($member, 2048)) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
-        $name = trim((string)($body['name'] ?? '')); if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400);
-        $duration = (int)($body['auto_archive_duration'] ?? 1440); if (!in_array($duration, [60, 1440, 4320, 10080], true)) $duration = 1440;
-        $db->table('channels')->insert(['guild_id' => $parent->guild_id, 'parent_id' => $parent->id, 'thread_owner_id' => $user->id, 'type' => 11, 'name' => $name, 'position' => 0, 'nsfw' => (int)$parent->nsfw, 'auto_archive_duration' => $duration, 'archived' => 0, 'locked' => 0, 'invitable' => 1, 'created_at' => date('Y-m-d H:i:s')]);
-        $thread = $db->table('channels')->where('parent_id', $parent->id)->where('thread_owner_id', $user->id)->orderBy('id', 'desc')->first();
+        $thread = $threadId ? $db->table('channels')->where('id', $threadId)->first() : null;
+        if (!$thread) response::json(['message' => 'Thread creation failed', 'code' => 0], 500);
         $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $user->id]);
-        $data = DiscordSerializer::channel($thread); $data['thread_metadata']['create_timestamp'] = gmdate('Y-m-d\TH:i:s.000\Z'); $data['message'] = DiscordSerializer::message($starter, (string)$user->id);
-        $audience = array_map(static fn ($m): string => (string)$m->user_id, $db->table('guild_members')->where('guild_id', $parent->guild_id)->get()); $queue($audience, 'THREAD_CREATE', $data); response::json($data, 201);
+        $data = DiscordSerializer::channel($thread);
+        $data['thread_metadata']['create_timestamp'] = gmdate('Y-m-d\TH:i:s.000\Z');
+        $data['message'] = DiscordSerializer::message($starter, (string)$user->id);
+        $audience = array_map(static fn ($m): string => (string)$m->user_id, $db->table('guild_members')->where('guild_id', $parent->guild_id)->get());
+        $queue($audience, 'THREAD_CREATE', $data);
+        response::json($data, 201);
     });
-    $router->get('/api/v9/channels/{channel_id}/threads/archived/public', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $parent = $requireChannel($p['channel_id'], $user); global $db; $rows = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 1)->where('type', '<>', 12)->orderBy('archived_at', 'desc')->limit(max(1, min(100, (int)($_GET['limit'] ?? 50))))->get(); $threads = array_map(static fn ($r): array => DiscordSerializer::channel($r), $rows); response::json(['threads' => $threads, 'members' => [], 'has_more' => count($threads) >= (int)($_GET['limit'] ?? 50)]);
+
+    $router->get('/api/v9/channels/{channel_id}/threads/archived/public', static function (array $p) use ($requireChannel, $archiveCursor, $serializeThreadMembers): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        global $db;
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 50)));
+        $query = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 1)->where('type', '<>', 12);
+        if (!empty($_GET['before'])) $archiveCursor($query, 'before', (string)$_GET['before']);
+        elseif (!empty($_GET['after'])) $archiveCursor($query, 'after', (string)$_GET['after']);
+        $rows = $query->orderBy('archived_at', 'desc')->orderBy('id', 'desc')->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        $threads = array_map(static fn ($row): array => DiscordSerializer::channel($row), $rows);
+        $ids = array_map(static fn ($row): string => (string)$row->id, $rows);
+        response::json(['threads' => $threads, 'members' => $serializeThreadMembers($ids), 'has_more' => $hasMore]);
     });
-    $router->get('/api/v9/channels/{channel_id}/threads/archived/private', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $parent = $requireChannel($p['channel_id'], $user); global $db; $memberships = $db->table('thread_members')->where('user_id', $user->id)->get(); $ids = array_map(static fn ($r): string => (string)$r->channel_id, $memberships); $rows = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 1)->where('type', 12)->orderBy('archived_at', 'desc')->limit(100)->get(); $threads = []; foreach ($rows as $r) if (in_array((string)$r->id, $ids, true)) $threads[] = DiscordSerializer::channel($r); response::json(['threads' => $threads, 'members' => [], 'has_more' => false]);
+
+    $router->get('/api/v9/channels/{channel_id}/threads/archived/private', static function (array $p) use ($requireChannel, $archiveCursor, $serializeThreadMembers): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        global $db;
+        $memberships = $db->table('thread_members')->where('user_id', $user->id)->get();
+        $ids = array_values(array_unique(array_map(static fn ($row): string => (string)$row->channel_id, $memberships)));
+        if (!$ids) response::json(['threads' => [], 'members' => [], 'has_more' => false]);
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 50)));
+        $query = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 1)->where('type', 12)->whereIn('id', $ids);
+        if (!empty($_GET['before'])) $archiveCursor($query, 'before', (string)$_GET['before']);
+        elseif (!empty($_GET['after'])) $archiveCursor($query, 'after', (string)$_GET['after']);
+        $rows = $query->orderBy('archived_at', 'desc')->orderBy('id', 'desc')->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        $threads = array_map(static fn ($row): array => DiscordSerializer::channel($row), $rows);
+        $threadIds = array_map(static fn ($row): string => (string)$row->id, $rows);
+        response::json(['threads' => $threads, 'members' => $serializeThreadMembers($threadIds), 'has_more' => $hasMore]);
     });
-    $router->get('/api/v9/channels/{channel_id}/users/@me/threads/archived/private', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $parent = $requireChannel($p['channel_id'], $user); global $db; $memberships = $db->table('thread_members')->where('user_id', $user->id)->get(); $ids = array_map(static fn ($r): string => (string)$r->channel_id, $memberships); $rows = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 1)->where('type', 12)->orderBy('archived_at', 'desc')->limit(100)->get(); $threads = []; foreach ($rows as $r) if (in_array((string)$r->id, $ids, true)) $threads[] = DiscordSerializer::channel($r); response::json(['threads' => $threads, 'members' => [], 'has_more' => false]);
+
+    $router->get('/api/v9/channels/{channel_id}/users/@me/threads/archived/private', static function (array $p) use ($requireChannel, $archiveCursor, $serializeThreadMembers): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        global $db;
+        $memberships = $db->table('thread_members')->where('user_id', $user->id)->get();
+        $ids = array_values(array_unique(array_map(static fn ($row): string => (string)$row->channel_id, $memberships)));
+        if (!$ids) response::json(['threads' => [], 'members' => [], 'has_more' => false]);
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 50)));
+        $query = $db->table('channels')->where('parent_id', $parent->id)->where('archived', 1)->where('type', 12)->whereIn('id', $ids);
+        if (!empty($_GET['before'])) $archiveCursor($query, 'before', (string)$_GET['before']);
+        elseif (!empty($_GET['after'])) $archiveCursor($query, 'after', (string)$_GET['after']);
+        $rows = $query->orderBy('archived_at', 'desc')->orderBy('id', 'desc')->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        $threads = array_map(static fn ($row): array => DiscordSerializer::channel($row), $rows);
+        $threadIds = array_map(static fn ($row): string => (string)$row->id, $rows);
+        response::json(['threads' => $threads, 'members' => $serializeThreadMembers($threadIds), 'has_more' => $hasMore]);
     });
+
     $router->get('/api/v9/channels/{channel_id}/thread-members/{user_id}', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $thread = $requireChannel($p['channel_id'], $user); if ($thread->parent_id === null) response::notFound(); global $db; $member = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $p['user_id'])->first(); if (!$member) response::notFound(); response::json(['id' => (string)$thread->id, 'user_id' => (string)$member->user_id, 'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$member->joined_at)), 'flags' => (int)$member->flags]);
-    });
-    $router->get('/api/v9/channels/{channel_id}/thread-members', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $thread = $requireChannel($p['channel_id'], $user); if ($thread->parent_id === null) response::notFound(); global $db; $rows = $db->table('thread_members')->where('channel_id', $thread->id)->orderBy('joined_at', 'asc')->limit(100).get(); $out = []; foreach ($rows as $r) $out[] = ['id' => (string)$thread->id, 'user_id' => (string)$r->user_id, 'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$r->joined_at)), 'flags' => (int)$r->flags]; response::json(['items' => $out, 'has_more' => false]);
-    });
-    $router->put('/api/v9/channels/{channel_id}/thread-members/@me', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $thread = $requireChannel($p['channel_id'], $user); global $db;
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
         if ($thread->parent_id === null) response::notFound();
-        if (!$db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->first()) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $user->id]);
+        global $db;
+        $member = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $p['user_id'])->first();
+        if (!$member) response::notFound();
+        response::json(['id' => (string)$thread->id, 'user_id' => (string)$member->user_id, 'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$member->joined_at)), 'flags' => (int)$member->flags]);
+    });
+
+    $router->get('/api/v9/channels/{channel_id}/thread-members', static function (array $p) use ($requireChannel, $serializeThreadMember): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        global $db;
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 100)));
+        $query = $db->table('thread_members')->where('channel_id', $thread->id);
+        if (!empty($_GET['after'])) $query->where('user_id', '>', (string)$_GET['after']);
+        $rows = $query->orderBy('user_id', 'asc')->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        $items = array_map(static fn ($row): array => $serializeThreadMember($row, (string)$thread->id), $rows);
+        response::json(['items' => $items, 'has_more' => $hasMore]);
+    });
+
+    $router->put('/api/v9/channels/{channel_id}/thread-members/@me', static function (array $p) use ($requireChannel, $queue): void {
+        $user = authentication::requireUser();
+        global $db;
+        $thread = $db->table('channels')->where('id', $p['channel_id'])->first();
+        if (!$thread || $thread->parent_id === null || $thread->guild_id === null) response::notFound();
+        $parent = $requireChannel((string)$thread->parent_id, $user);
+        $member = Community::requireMembership((string)$thread->guild_id, $user)[1];
+        $permissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        $canManage = ($permissions & 17179869184) === 17179869184 || ($permissions & 8) === 8
+            || (string)($thread->thread_owner_id ?? '') === (string)$user->id;
+        $existing = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->first();
+        if (!$existing && (int)$thread->type === 12 && !(bool)$thread->invitable && !$canManage) {
+            response::json(['message' => 'This private thread is not accepting members', 'code' => 50013], 403);
+        }
+        if (!$existing) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $user->id]);
+        $queue([(string)$user->id], 'THREAD_MEMBERS_UPDATE', ['id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id, 'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(), 'added_members' => [['user_id' => (string)$user->id]]]);
         http_response_code(204); exit;
     });
-    $router->delete('/api/v9/channels/{channel_id}/thread-members/@me', static function (array $p) use ($requireChannel): void {
-        $user = authentication::requireUser(); $thread = $requireChannel($p['channel_id'], $user); global $db;
+
+    $router->patch('/api/v9/channels/{channel_id}/thread-members/@me/settings', static function (array $p) use ($requireChannel): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        global $db;
+        $membership = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->first();
+        if (!$membership) response::notFound();
+        $body = response::body();
+        if (!array_key_exists('flags', $body) || !preg_match('/^[0-9]{1,10}$/', (string)$body['flags'])) response::json(['message' => 'A valid thread member flags value is required', 'code' => 50035], 400);
+        $flags = (int)$body['flags'];
+        $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->update(['flags' => $flags]);
+        response::json(['id' => (string)$thread->id, 'user_id' => (string)$user->id, 'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$membership->joined_at)), 'flags' => $flags]);
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/thread-members/@me', static function (array $p) use ($requireChannel, $queue): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        global $db;
         $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $user->id)->delete();
+        $queue([(string)$user->id], 'THREAD_MEMBERS_UPDATE', ['id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id, 'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(), 'removed_member_ids' => [(string)$user->id]]);
         http_response_code(204); exit;
     });
-    $router->patch('/api/v9/channels/{channel_id}/thread', static function (array $p) use ($requireChannel, $queue): void {
-        $user = authentication::requireUser(); $thread = $requireChannel($p['channel_id'], $user); $body = response::body(); global $db;
+
+    $router->put('/api/v9/channels/{channel_id}/thread-members/{user_id}', static function (array $p) use ($requireChannel, $canManageThread, $queue): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
         if ($thread->parent_id === null) response::notFound();
+        global $db;
+        $target = $db->table('users')->where('id', $p['user_id'])->first();
+        if (!$target) response::notFound();
+        $isAlreadyMember = (bool)$db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $target->id)->first();
+        if ((int)$thread->type === 12 && !$isAlreadyMember && !(bool)$thread->invitable && !$canManageThread($thread, $user)) {
+            response::json(['message' => 'This private thread is not accepting invitations', 'code' => 50013], 403);
+        }
+        if (!$isAlreadyMember) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $target->id]);
+        $queue([(string)$target->id], 'THREAD_MEMBERS_UPDATE', ['id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id, 'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(), 'added_members' => [['user_id' => (string)$target->id]]]);
+        http_response_code(204); exit;
+    });
+
+    $router->post('/api/v9/channels/{channel_id}/thread-members/{user_id}', static function (array $p) use ($requireChannel, $canManageThread, $queue): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        global $db;
+        $target = $db->table('users')->where('id', $p['user_id'])->first();
+        if (!$target) response::notFound();
+        $existing = (bool)$db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $target->id)->first();
+        if ((int)$thread->type === 12 && !$existing && !(bool)$thread->invitable && !$canManageThread($thread, $user)) {
+            response::json(['message' => 'This private thread is not accepting invitations', 'code' => 50013], 403);
+        }
+        if (!$existing) $db->table('thread_members')->insert(['channel_id' => $thread->id, 'user_id' => $target->id]);
+        $queue([(string)$target->id], 'THREAD_MEMBERS_UPDATE', [
+            'id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id,
+            'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(),
+            'added_members' => [['user_id' => (string)$target->id]],
+        ]);
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/thread-members/{user_id}', static function (array $p) use ($requireChannel, $canManageThread, $queue): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        if ($thread->parent_id === null) response::notFound();
+        $targetId = (string)$p['user_id'];
+        if ($targetId !== (string)$user->id && !$canManageThread($thread, $user)) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        global $db;
+        $deleted = $db->table('thread_members')->where('channel_id', $thread->id)->where('user_id', $targetId)->delete();
+        if (!$deleted) response::notFound();
+        $queue([$targetId], 'THREAD_MEMBERS_UPDATE', ['id' => (string)$thread->id, 'guild_id' => (string)$thread->guild_id, 'member_count' => (int)$db->table('thread_members')->where('channel_id', $thread->id)->count(), 'removed_member_ids' => [$targetId]]);
+        http_response_code(204); exit;
+    });
+
+    $router->patch('/api/v9/channels/{channel_id}/thread', static function (array $p) use ($requireChannel, $queue, $canManageThread): void {
+        $user = authentication::requireUser();
+        $thread = $requireChannel($p['channel_id'], $user);
+        $body = response::body();
+        global $db;
+        if ($thread->parent_id === null) response::notFound();
+        if (!$canManageThread($thread, $user)) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         $updates = [];
-        if (isset($body['name'])) { $name = trim((string)$body['name']); if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400); $updates['name'] = $name; }
-        if (isset($body['archived'])) { $updates['archived'] = $body['archived'] ? 1 : 0; $updates['archived_at'] = $body['archived'] ? date('Y-m-d H:i:s') : null; }
-        if (isset($body['locked'])) $updates['locked'] = $body['locked'] ? 1 : 0;
-        if (isset($body['invitable'])) $updates['invitable'] = $body['invitable'] ? 1 : 0;
-        if (isset($body['auto_archive_duration']) && in_array((int)$body['auto_archive_duration'], [60, 1440, 4320, 10080], true)) $updates['auto_archive_duration'] = (int)$body['auto_archive_duration'];
+        if (array_key_exists('name', $body)) {
+            $name = trim((string)$body['name']);
+            if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400);
+            $updates['name'] = $name;
+        }
+        if (array_key_exists('archived', $body)) {
+            $updates['archived'] = !empty($body['archived']) ? 1 : 0;
+            $updates['archived_at'] = !empty($body['archived']) ? date('Y-m-d H:i:s') : null;
+        }
+        if (array_key_exists('locked', $body)) $updates['locked'] = !empty($body['locked']) ? 1 : 0;
+        if (array_key_exists('invitable', $body)) $updates['invitable'] = !empty($body['invitable']) ? 1 : 0;
+        if (array_key_exists('auto_archive_duration', $body)) {
+            $duration = (int)$body['auto_archive_duration'];
+            if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
+            $updates['auto_archive_duration'] = $duration;
+        }
+        if (array_key_exists('applied_tags', $body)) {
+            if (!is_array($body['applied_tags']) || count($body['applied_tags']) > 20) response::json(['message' => 'Invalid applied tags', 'code' => 50035], 400);
+            $tags = array_values(array_unique(array_map('strval', $body['applied_tags'])));
+            $parent = $db->table('channels')->where('id', $thread->parent_id)->first();
+            if (!$parent || !in_array((int)$parent->type, [15, 16], true)) response::json(['message' => 'Applied tags are only valid in forum threads', 'code' => 50035], 400);
+            foreach ($tags as $tagId) {
+                if (!$db->table('channel_forum_tags')->where('channel_id', $parent->id)->where('id', $tagId)->first()) response::json(['message' => 'A selected tag does not belong to this forum', 'code' => 50035], 400);
+            }
+            $updates['applied_tags_json'] = $tags ? json_encode($tags) : null;
+        }
         if (!$updates) response::json(['message' => 'No valid thread fields', 'code' => 50035], 400);
         $db->table('channels')->where('id', $thread->id)->update($updates);
         $fresh = $db->table('channels')->where('id', $thread->id)->first();
         $serialized = DiscordSerializer::channel($fresh);
-        $serialized['thread_metadata'] = ['archived' => (bool)$fresh->archived, 'auto_archive_duration' => (int)$fresh->auto_archive_duration, 'archive_timestamp' => $fresh->archived_at ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$fresh->archived_at)) : null, 'locked' => (bool)$fresh->locked, 'invitable' => (bool)$fresh->invitable];
         $queue(array_map(static fn ($m): string => (string)$m->user_id, $db->table('guild_members')->where('guild_id', $fresh->guild_id)->get()), 'THREAD_UPDATE', $serialized);
         response::json($serialized);
     });
 
+    $router->get('/api/v9/channels/{channel_id}/threads/search', static function (array $p) use ($requireChannel, $serializeThreadMembers): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        global $db;
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
+        $query = $db->table('channels')->where('parent_id', $parent->id);
+        if (isset($_GET['archived'])) $query->where('archived', filter_var($_GET['archived'], FILTER_VALIDATE_BOOL) ? 1 : 0);
+        if (!empty($_GET['name'])) $query->where('name', 'LIKE', '%' . addcslashes(mb_substr((string)$_GET['name'], 0, 100), '%_') . '%');
+        if (!empty($_GET['before'])) $query->where('id', '<', (string)$_GET['before']);
+        if (!empty($_GET['after'])) $query->where('id', '>', (string)$_GET['after']);
+        if (!empty($_GET['tag'])) {
+            $tagId = (string)$_GET['tag'];
+            $query->where('applied_tags_json', 'LIKE', '%"' . addcslashes($tagId, '%_') . '"%');
+        }
+        $sort = (string)($_GET['sort_by'] ?? 'creation_timestamp');
+        $order = strtolower((string)($_GET['sort_order'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+        if ($sort === 'name') $query->orderBy('name', $order);
+        else $query->orderBy('id', $order);
+        $rows = $query->limit($limit + 1)->get();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        $visible = [];
+        $ids = [];
+        foreach ($rows as $row) {
+            if ((int)$row->type === 12 && !$db->table('thread_members')->where('channel_id', $row->id)->where('user_id', $user->id)->first()) continue;
+            $visible[] = DiscordSerializer::channel($row);
+            $ids[] = (string)$row->id;
+        }
+        response::json(['threads' => $visible, 'members' => $serializeThreadMembers($ids), 'has_more' => $hasMore, 'total_results' => count($visible)]);
+    });
+
+    $router->post('/api/v9/channels/{channel_id}/post-data', static function (array $p) use ($requireChannel): void {
+        $user = authentication::requireUser();
+        $parent = $requireChannel($p['channel_id'], $user);
+        $body = response::body();
+        $threadIds = $body['thread_ids'] ?? [];
+        if (!is_array($threadIds) || count($threadIds) > 100) response::json(['message' => 'thread_ids must contain at most 100 ids', 'code' => 50035], 400);
+        $threadIds = array_values(array_unique(array_map('strval', $threadIds)));
+        global $db;
+        if (!$threadIds) response::json(['threads' => [], 'messages' => [], 'members' => []]);
+        $rows = $db->table('channels')->where('parent_id', $parent->id)->whereIn('id', $threadIds)->get();
+        $threads = [];
+        $messageIds = [];
+        foreach ($rows as $row) {
+            if ((int)$row->type === 12 && !$db->table('thread_members')->where('channel_id', $row->id)->where('user_id', $user->id)->first()) continue;
+            $threads[] = DiscordSerializer::channel($row);
+            if ($row->last_message_id !== null) $messageIds[] = (string)$row->last_message_id;
+        }
+        $messages = [];
+        foreach ($messageIds as $messageId) {
+            $message = $db->table('messages')->where('id', $messageId)->first();
+            $serialized = $message ? DiscordSerializer::message($message, (string)$user->id) : null;
+            if ($serialized) $messages[] = $serialized;
+        }
+        $threadIds = array_map(static fn ($thread): string => (string)$thread['id'], $threads);
+        $members = [];
+        if ($threadIds) {
+            $memberRows = $db->table('thread_members')->whereIn('channel_id', $threadIds)->get();
+            foreach ($memberRows as $member) $members[] = ['id' => (string)$member->channel_id, 'user_id' => (string)$member->user_id, 'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$member->joined_at)), 'flags' => (int)$member->flags];
+        }
+        response::json(['threads' => $threads, 'messages' => $messages, 'members' => $members]);
+    });
+
+    $router->post('/api/v9/channels/{channel_id}/tags', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        if (!in_array((int)$channel->type, [15, 16], true) || $channel->guild_id === null) response::notFound();
+        $member = Community::requireMembership((string)$channel->guild_id, $user)[1];
+        Community::requirePermission($member, 16);
+        global $db;
+        $body = response::body();
+        $name = trim((string)($body['name'] ?? ''));
+        if ($name === '' || mb_strlen($name) > 20) response::json(['message' => 'Forum tag names must contain 1 to 20 characters', 'code' => 50035], 400);
+        if ((int)$db->table('channel_forum_tags')->where('channel_id', $channel->id)->count() >= 20) response::json(['message' => 'A forum channel can have at most 20 tags', 'code' => 30034], 400);
+        $id = $db->table('channel_forum_tags')->insert([
+            'channel_id' => $channel->id, 'name' => $name, 'moderated' => !empty($body['moderated']) ? 1 : 0,
+            'emoji_id' => isset($body['emoji_id']) ? (string)$body['emoji_id'] : null,
+            'emoji_name' => isset($body['emoji_name']) ? mb_substr((string)$body['emoji_name'], 0, 64) : null,
+        ]);
+        $tag = $id ? $db->table('channel_forum_tags')->where('id', $id)->first() : null;
+        if (!$tag) response::json(['message' => 'Could not create forum tag', 'code' => 0], 500);
+        response::json(['id' => (string)$tag->id, 'name' => (string)$tag->name, 'moderated' => (bool)$tag->moderated, 'emoji_id' => $tag->emoji_id === null ? null : (string)$tag->emoji_id, 'emoji_name' => $tag->emoji_name], 201);
+    });
+
+    $router->put('/api/v9/channels/{channel_id}/tags/{tag_id}', static function (array $p) use ($requireChannel): void {
+        $user = authentication::requireUser();
+        $channel = $requireChannel($p['channel_id'], $user);
+        if (!in_array((int)$channel->type, [15, 16], true) || $channel->guild_id === null) response::notFound();
+        $member = Community::requireMembership((string)$channel->guild_id, $user)[1];
+        Community::requirePermission($member, 16);
+        $body = response::body();
+        global $db;
+        $tag = $db->table('channel_forum_tags')->where('id', $p['tag_id'])->where('channel_id', $channel->id)->first();
+        if (!$tag) response::notFound();
+        $updates = [];
+        if (array_key_exists('name', $body)) {
+            $name = trim((string)$body['name']);
+            if ($name === '' || mb_strlen($name) > 20) response::json(['message' => 'Invalid forum tag name', 'code' => 50035], 400);
+            $updates['name'] = $name;
+        }
+        if (array_key_exists('moderated', $body)) $updates['moderated'] = !empty($body['moderated']) ? 1 : 0;
+        if (array_key_exists('emoji_id', $body)) $updates['emoji_id'] = $body['emoji_id'] === null ? null : (string)$body['emoji_id'];
+        if (array_key_exists('emoji_name', $body)) $updates['emoji_name'] = $body['emoji_name'] === null ? null : mb_substr((string)$body['emoji_name'], 0, 64);
+        if (!$updates) response::json(['id' => (string)$tag->id, 'name' => (string)$tag->name, 'moderated' => (bool)$tag->moderated, 'emoji_id' => $tag->emoji_id === null ? null : (string)$tag->emoji_id, 'emoji_name' => $tag->emoji_name]);
+        $db->table('channel_forum_tags')->where('id', $tag->id)->update($updates);
+        $fresh = $db->table('channel_forum_tags')->where('id', $tag->id)->first();
+        response::json(['id' => (string)$fresh->id, 'name' => (string)$fresh->name, 'moderated' => (bool)$fresh->moderated, 'emoji_id' => $fresh->emoji_id === null ? null : (string)$fresh->emoji_id, 'emoji_name' => $fresh->emoji_name]);
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/tags/{tag_id}', static function (array $p) use ($requireChannel): void {
+        $user = authentication::requireUser();
+        $channel = $requireChannel($p['channel_id'], $user);
+        if (!in_array((int)$channel->type, [15, 16], true) || $channel->guild_id === null) response::notFound();
+        $member = Community::requireMembership((string)$channel->guild_id, $user)[1];
+        Community::requirePermission($member, 16);
+        global $db;
+        $tag = $db->table('channel_forum_tags')->where('id', $p['tag_id'])->where('channel_id', $channel->id)->first();
+        if (!$tag) response::notFound();
+        $db->table('channel_forum_tags')->where('id', $tag->id)->delete();
+        $threads = $db->table('channels')->where('parent_id', $channel->id)->whereNotNull('applied_tags_json')->get();
+        foreach ($threads as $thread) {
+            $tags = json_decode((string)$thread->applied_tags_json, true);
+            if (!is_array($tags)) continue;
+            $tags = array_values(array_filter($tags, static fn ($id): bool => (string)$id !== (string)$tag->id));
+            $db->table('channels')->where('id', $thread->id)->update(['applied_tags_json' => $tags ? json_encode($tags) : null]);
+        }
+        http_response_code(204); exit;
+    });
+
+    $router->put('/api/v9/channels/{channel_id}/tags/{tag_id}/position', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        if (!in_array((int)$channel->type, [15, 16], true) || $channel->guild_id === null) response::notFound();
+        $member = Community::requireMembership((string)$channel->guild_id, $user)[1];
+        Community::requirePermission($member, 16);
+        global $db;
+        $body = response::body();
+        if (!isset($body['position']) || (int)$body['position'] < 0 || (int)$body['position'] > 19) response::json(['message' => 'Invalid tag position', 'code' => 50035], 400);
+        $tag = $db->table('channel_forum_tags')->where('id', $p['tag_id'])->where('channel_id', $channel->id)->first();
+        if (!$tag) response::notFound();
+        $db->table('channel_forum_tags')->where('id', $tag->id)->update(['position' => (int)$body['position']]);
+        response::json(['id' => (string)$tag->id, 'position' => (int)$body['position']]);
+    });
+
+    $router->get('/api/v9/channels/{channel_id}/tags', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        if (!in_array((int)$channel->type, [15, 16], true)) response::notFound();
+        global $db;
+        $rows = $db->table('channel_forum_tags')->where('channel_id', $channel->id)->orderBy('position', 'asc')->orderBy('id', 'asc')->get();
+        $tags = [];
+        foreach ($rows as $row) $tags[] = ['id' => (string)$row->id, 'name' => (string)$row->name, 'moderated' => (bool)$row->moderated, 'emoji_id' => $row->emoji_id === null ? null : (string)$row->emoji_id, 'emoji_name' => $row->emoji_name];
+        response::json($tags);
+    });
+    // Scheduled events and RSVP state.
     // Scheduled events and RSVP state.
     $router->get('/api/v9/guilds/{guild_id}/scheduled-events', static function (array $p) use ($membership, $event): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db;
@@ -338,11 +981,55 @@ return static function (router $router): void {
         $db->table('scheduled_event_users')->where('event_id', $row->id)->where('user_id', $user->id)->delete(); $queue($members($p['guild_id']), 'GUILD_SCHEDULED_EVENT_USER_REMOVE', ['guild_scheduled_event_id' => (string)$row->id, 'user_id' => (string)$user->id]); http_response_code(204); exit;
     });
 
+    $router->get('/api/v9/guilds/{guild_id}/voice-states/{user_id}', static function (array $p): void {
+        $user = authentication::requireUser();
+        Community::requireMembership((string)$p['guild_id'], $user);
+        global $db;
+        $state = $db->table('gateway_voice_states')->where('guild_id', $p['guild_id'])->where('user_id', $p['user_id'])->first();
+        if (!$state) response::notFound();
+        $targetMembership = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $p['user_id'])->first();
+        $targetMember = $targetMembership ? Community::member($targetMembership, (string)$p['guild_id']) : null;
+        response::json([
+            'guild_id' => (string)$state->guild_id,
+            'channel_id' => (string)$state->channel_id,
+            'user_id' => (string)$state->user_id,
+            'session_id' => (string)$state->session_id,
+            'deaf' => false,
+            'mute' => false,
+            'self_deaf' => (bool)$state->self_deaf,
+            'self_mute' => (bool)$state->self_mute,
+            'self_video' => (bool)$state->self_video,
+            'self_stream' => (bool)$state->self_stream,
+            'suppress' => false,
+            'request_to_speak_timestamp' => null,
+            'member' => $targetMember,
+        ]);
+    });
+
     // Emoji and sticker resources are guild-owned and permission-checked.
     $router->get('/api/v9/guilds/{guild_id}/emojis', static function (array $p) use ($membership): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db; $rows = $db->table('guild_emojis')->where('guild_id', $p['guild_id'])->get(); $out = [];
         foreach ($rows as $r) $out[] = ['id' => (string)$r->id, 'name' => (string)$r->name, 'roles' => [], 'user' => null, 'require_colons' => true, 'managed' => false, 'animated' => (bool)$r->animated, 'available' => true]; response::json($out);
     });
+    $router->get('/api/v9/guilds/{guild_id}/emojis/{emoji_id}', static function (array $p) use ($membership): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $emoji = $db->table('guild_emojis')->where('guild_id', $p['guild_id'])->where('id', $p['emoji_id'])->first();
+        if (!$emoji) response::notFound();
+        $creator = $db->table('users')->where('id', $emoji->creator_id)->first();
+        response::json([
+            'id' => (string)$emoji->id,
+            'name' => (string)$emoji->name,
+            'roles' => [],
+            'user' => $creator ? authentication::serializeUser($creator) : null,
+            'require_colons' => true,
+            'managed' => false,
+            'animated' => (bool)$emoji->animated,
+            'available' => true,
+        ]);
+    });
+
     $router->post('/api/v9/guilds/{guild_id}/emojis', static function (array $p) use ($requireGuildPermission, $queue, $members, $audit): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 8); $body = response::body(); global $db; $name = trim((string)($body['name'] ?? ''));
         if (!preg_match('/^[a-zA-Z0-9_]{2,32}$/', $name) || empty($body['image'])) response::json(['message' => 'Invalid emoji payload', 'code' => 50035], 400);
@@ -369,6 +1056,27 @@ return static function (router $router): void {
         $r = $db->table('guild_stickers')->where('guild_id', $p['guild_id'])->where('name', $name)->orderBy('id', 'desc')->first(); $audit($p['guild_id'], (string)$user->id, (string)$r->id, 61);
         response::json(['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'name' => $name, 'description' => $r->description, 'tags' => $tags, 'type' => 2, 'format_type' => (int)$r->format_type, 'asset' => (string)$r->asset_hash, 'available' => true, 'user' => authentication::serializeUser($user)], 201);
     });
+    $router->get('/api/v9/guilds/{guild_id}/stickers/{sticker_id}', static function (array $p) use ($membership): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $row = $db->table('guild_stickers')->where('guild_id', $p['guild_id'])->where('id', $p['sticker_id'])->first();
+        if (!$row) response::notFound();
+        $creator = $db->table('users')->where('id', $row->creator_id)->first();
+        response::json([
+            'id' => (string)$row->id,
+            'guild_id' => (string)$row->guild_id,
+            'name' => (string)$row->name,
+            'description' => $row->description,
+            'tags' => (string)$row->tags,
+            'type' => 2,
+            'format_type' => (int)$row->format_type,
+            'asset' => (string)$row->asset_hash,
+            'available' => true,
+            'user' => $creator ? authentication::serializeUser($creator) : null,
+        ]);
+    });
+
     $router->patch('/api/v9/guilds/{guild_id}/stickers/{sticker_id}', static function (array $p) use ($requireGuildPermission): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 8); $body = response::body(); global $db; $r = $db->table('guild_stickers')->where('id', $p['sticker_id'])->where('guild_id', $p['guild_id'])->first(); if (!$r) response::notFound(); $updates = [];
         if (isset($body['name'])) { $name = trim((string)$body['name']); if ($name === '' || mb_strlen($name) > 30) response::json(['message' => 'Invalid sticker name', 'code' => 50035], 400); $updates['name'] = $name; }
@@ -416,6 +1124,31 @@ return static function (router $router): void {
     $router->delete('/api/v9/users/@me/saved-messages/{channel_id}/{message_id}', static function (array $p): void {
         $user = authentication::requireUser(); global $db; $m = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $p['channel_id'])->first(); if (!$m) response::notFound(); $db->table('user_saved_messages')->where('user_id', $user->id)->where('message_id', $m->id)->delete(); http_response_code(204); exit;
     });
+    $router->get('/api/v9/users/@me/scheduled-events', static function (): void {
+        $user = authentication::requireUser();
+        global $db;
+        $rows = $db->table('scheduled_event_users')->where('user_id', $user->id)->orderBy('created_at', 'desc')->get();
+        $events = [];
+        foreach ($rows as $entry) {
+            $event = $db->table('scheduled_events')->where('id', $entry->event_id)->first();
+            if (!$event) continue;
+            $guild = $db->table('guilds')->where('id', $event->guild_id)->first();
+            $events[] = [
+                'guild_scheduled_event_id' => (string)$event->id,
+                'guild_id' => (string)$event->guild_id,
+                'guild_name' => $guild ? (string)$guild->name : null,
+                'name' => (string)$event->name,
+                'description' => $event->description,
+                'scheduled_start_time' => gmdate('Y-m-d\\TH:i:s.000\\Z', strtotime((string)$event->scheduled_start_time)),
+                'scheduled_end_time' => $event->scheduled_end_time ? gmdate('Y-m-d\\TH:i:s.000\\Z', strtotime((string)$event->scheduled_end_time)) : null,
+                'status' => (int)$event->status,
+                'entity_type' => (int)$event->entity_type,
+                'entity_id' => $event->entity_id === null ? null : (string)$event->entity_id,
+            ];
+        }
+        response::json($events);
+    });
+
     $router->get('/api/v9/users/@me/scheduled-messages', static function (): void {
         $user = authentication::requireUser(); global $db; $rows = $db->table('user_scheduled_messages')->where('user_id', $user->id)->orderBy('scheduled_at', 'asc')->get(); $out = [];
         foreach ($rows as $r) {
@@ -450,23 +1183,70 @@ return static function (router $router): void {
     });
 
     // Poll voting endpoints use message-poll records and enforce per-poll selection rules.
+    $router->get('/api/v9/channels/{channel_id}/polls/{message_id}/answers/@me', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $poll = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if (!$poll) response::notFound();
+        $answers = json_decode((string)$poll->answers_json, true) ?: [];
+        $validIds = array_map(static fn ($answer): int => (int)($answer['answer_id'] ?? 0), $answers);
+        $votes = $db->table('message_poll_votes')->where('message_id', $message->id)->where('user_id', $user->id)->get();
+        $answerIds = [];
+        foreach ($votes as $vote) {
+            $answerId = (int)$vote->answer_id;
+            if (in_array($answerId, $validIds, true)) $answerIds[] = $answerId;
+        }
+        response::json(['answer_ids' => array_values(array_unique($answerIds))]);
+    });
     $router->get('/api/v9/channels/{channel_id}/polls/{message_id}/answers/{answer_id}', static function (array $p): void {
-        $user = authentication::requireUser(); DiscordSerializer::requireChannel($p['channel_id'], $user); global $db; $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll) response::notFound();
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $poll = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if (!$poll) response::notFound();
         $answers = json_decode((string)$poll->answers_json, true) ?: []; $valid = false; foreach ($answers as $a) if ((int)($a['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true; if (!$valid) response::notFound();
         $rows = $db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('answer_id', $p['answer_id'])->orderBy('created_at', 'asc')->limit(max(1, min(100, (int)($_GET['limit'] ?? 25))))->get(); $out = [];
         foreach ($rows as $r) { $u = $db->table('users')->where('id', $r->user_id)->first(); if ($u) $out[] = authentication::serializeUser($u); }
         response::json(['users' => $out, 'answer_id' => (int)$p['answer_id'], 'count' => (int)$db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('answer_id', $p['answer_id'])->count()]);
     });
     $router->put('/api/v9/channels/{channel_id}/polls/{message_id}/answers/{answer_id}', static function (array $p): void {
-        $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); global $db;
-        $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll || (string)$poll->expires_at !== '' && $poll->expires_at !== null && strtotime((string)$poll->expires_at) < time()) response::notFound();
-        $answers = json_decode((string)$poll->answers_json, true) ?: []; $valid = false; foreach ($answers as $a) if ((int)($a['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true; if (!$valid) response::notFound();
-        if (!(bool)$poll->allow_multiselect) $db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('user_id', $user->id)->delete();
-        $db->table('message_poll_votes')->insert(['message_id' => $p['message_id'], 'answer_id' => $p['answer_id'], 'user_id' => $user->id]);
-        response::json(['answer_id' => (int)$p['answer_id'], 'count' => (int)$db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('answer_id', $p['answer_id'])->count(), 'me_voted' => true]);
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $poll = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if (!$poll || ($poll->expires_at !== null && strtotime((string)$poll->expires_at) < time())) response::notFound();
+        $answers = json_decode((string)$poll->answers_json, true) ?: [];
+        $valid = false;
+        foreach ($answers as $answer) if ((int)($answer['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true;
+        if (!$valid) response::notFound();
+        $existing = $db->table('message_poll_votes')->where('message_id', $message->id)->where('answer_id', $p['answer_id'])->where('user_id', $user->id)->first();
+        if (!$existing) {
+            if (!(bool)$poll->allow_multiselect) {
+                $db->table('message_poll_votes')->where('message_id', $message->id)->where('user_id', $user->id)->delete();
+            }
+            $db->table('message_poll_votes')->insert(['message_id' => $message->id, 'answer_id' => $p['answer_id'], 'user_id' => $user->id]);
+        }
+        response::json([
+            'answer_id' => (int)$p['answer_id'],
+            'count' => (int)$db->table('message_poll_votes')->where('message_id', $message->id)->where('answer_id', $p['answer_id'])->count(),
+            'me_voted' => true,
+        ]);
     });
     $router->delete('/api/v9/channels/{channel_id}/polls/{message_id}/answers/@me', static function (array $p): void {
-        $user = authentication::requireUser(); DiscordSerializer::requireChannel($p['channel_id'], $user); global $db; $db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('user_id', $user->id)->delete(); http_response_code(204); exit;
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $db->table('message_poll_votes')->where('message_id', $message->id)->where('user_id', $user->id)->delete();
+        http_response_code(204); exit;
     });
     $router->post('/api/v9/channels/{channel_id}/polls/{message_id}/expire', static function (array $p): void {
         $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); if ($channel->guild_id !== null) { $m = Community::requireMembership((string)$channel->guild_id, $user)[1]; Community::requirePermission($m, 32); } global $db; $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll) response::notFound(); $db->table('message_polls')->where('message_id', $p['message_id'])->update(['expires_at' => date('Y-m-d H:i:s')]); response::json(['message_id' => (string)$p['message_id']]);
@@ -480,6 +1260,27 @@ return static function (router $router): void {
         foreach ($rows as $r) $entries[] = ['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'user_id' => $r->user_id === null ? null : (string)$r->user_id, 'target_id' => $r->target_id === null ? null : (string)$r->target_id, 'action_type' => (int)$r->action_type, 'reason' => $r->reason, 'changes' => $r->changes_json ? (json_decode((string)$r->changes_json, true) ?: []) : [], 'options' => ['delete_member_days' => '0', 'members_removed' => '0'], 'created_at' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$r->created_at))];
         response::json(['audit_log_entries' => $entries, 'users' => [], 'webhooks' => []]);
     });
+    $router->get('/api/v9/guilds/{guild_id}/auto-moderation/rules/{rule_id}', static function (array $p) use ($membership, $json): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $row = $db->table('guild_auto_moderation_rules')->where('guild_id', $p['guild_id'])->where('id', $p['rule_id'])->first();
+        if (!$row) response::notFound();
+        response::json([
+            'id' => (string)$row->id,
+            'guild_id' => (string)$row->guild_id,
+            'creator_id' => (string)$row->creator_id,
+            'name' => (string)$row->name,
+            'event_type' => (int)$row->event_type,
+            'trigger_type' => (int)$row->trigger_type,
+            'trigger_metadata' => $json($row->trigger_metadata_json),
+            'actions' => $json($row->actions_json),
+            'enabled' => (bool)$row->enabled,
+            'exempt_roles' => $json($row->exempt_roles_json),
+            'exempt_channels' => $json($row->exempt_channels_json),
+        ]);
+    });
+
     $router->get('/api/v9/guilds/{guild_id}/auto-moderation/rules', static function (array $p) use ($membership, $json): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db; $rows = $db->table('guild_auto_moderation_rules')->where('guild_id', $p['guild_id'])->get(); $out = [];
         foreach ($rows as $r) $out[] = ['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'creator_id' => (string)$r->creator_id, 'name' => (string)$r->name, 'event_type' => (int)$r->event_type, 'trigger_type' => (int)$r->trigger_type, 'trigger_metadata' => $json($r->trigger_metadata_json), 'actions' => $json($r->actions_json), 'enabled' => (bool)$r->enabled, 'exempt_roles' => $json($r->exempt_roles_json), 'exempt_channels' => $json($r->exempt_channels_json)]; response::json($out);
@@ -508,8 +1309,90 @@ return static function (router $router): void {
         $r = $db->table('guild_soundboard_sounds')->where('guild_id', $p['guild_id'])->where('creator_id', $user->id)->orderBy('id', 'desc')->first(); $soundUrl = '/soundboard-sounds/' . $r->id; $db->table('guild_soundboard_sounds')->where('id', $r->id)->update(['sound_url' => $soundUrl]); $audit($p['guild_id'], (string)$user->id, (string)$r->id, 190);
         response::json(['sound_id' => (string)$r->id, 'name' => $name, 'volume' => (float)$r->volume, 'emoji_id' => $r->emoji_id === null ? null : (string)$r->emoji_id, 'emoji_name' => $r->emoji_name, 'guild_id' => (string)$p['guild_id'], 'available' => true, 'user' => authentication::serializeUser($user)], 201);
     });
+    $router->get('/api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}', static function (array $p) use ($membership): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $row = $db->table('guild_soundboard_sounds')->where('id', $p['sound_id'])->where('guild_id', $p['guild_id'])->first();
+        if (!$row) response::notFound();
+        response::json([
+            'sound_id' => (string)$row->id,
+            'name' => (string)$row->name,
+            'volume' => (float)$row->volume,
+            'emoji_id' => $row->emoji_id === null ? null : (string)$row->emoji_id,
+            'emoji_name' => $row->emoji_name,
+            'guild_id' => (string)$row->guild_id,
+            'available' => true,
+            'user' => $db->table('users')->where('id', $row->creator_id)->first()
+                ? authentication::serializeUser($db->table('users')->where('id', $row->creator_id)->first()) : null,
+        ]);
+    });
+    $router->patch('/api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}', static function (array $p) use ($requireGuildPermission, $audit): void {
+        $user = authentication::requireUser();
+        $requireGuildPermission($p['guild_id'], $user, 32);
+        $body = response::body();
+        global $db;
+        $row = $db->table('guild_soundboard_sounds')->where('id', $p['sound_id'])->where('guild_id', $p['guild_id'])->first();
+        if (!$row) response::notFound();
+        $updates = [];
+        if (array_key_exists('name', $body)) {
+            $name = trim((string)$body['name']);
+            if ($name === '' || mb_strlen($name) > 32) response::json(['message' => 'Sound name must contain 1 to 32 characters', 'code' => 50035], 400);
+            $updates['name'] = $name;
+        }
+        if (array_key_exists('volume', $body)) {
+            $volume = (float)$body['volume'];
+            if (!is_finite($volume) || $volume < 0 || $volume > 1) response::json(['message' => 'Sound volume must be between 0 and 1', 'code' => 50035], 400);
+            $updates['volume'] = $volume;
+        }
+        if (array_key_exists('emoji_id', $body)) $updates['emoji_id'] = $body['emoji_id'] === null ? null : (string)$body['emoji_id'];
+        if (array_key_exists('emoji_name', $body)) {
+            $emojiName = $body['emoji_name'] === null ? null : trim((string)$body['emoji_name']);
+            if ($emojiName !== null && mb_strlen($emojiName) > 32) response::json(['message' => 'Emoji name is too long', 'code' => 50035], 400);
+            $updates['emoji_name'] = $emojiName;
+        }
+        if ($updates) {
+            $db->table('guild_soundboard_sounds')->where('id', $row->id)->update($updates);
+            $audit($p['guild_id'], (string)$user->id, (string)$row->id, 191, null, $updates);
+            $row = $db->table('guild_soundboard_sounds')->where('id', $row->id)->first();
+        }
+        response::json([
+            'sound_id' => (string)$row->id,
+            'name' => (string)$row->name,
+            'volume' => (float)$row->volume,
+            'emoji_id' => $row->emoji_id === null ? null : (string)$row->emoji_id,
+            'emoji_name' => $row->emoji_name,
+            'guild_id' => (string)$row->guild_id,
+            'available' => true,
+        ]);
+    });
     $router->delete('/api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}', static function (array $p) use ($requireGuildPermission): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db; $r = $db->table('guild_soundboard_sounds')->where('id', $p['sound_id'])->where('guild_id', $p['guild_id'])->first(); if (!$r) response::notFound(); $db->table('guild_soundboard_sounds')->where('id', $r->id)->delete(); if (!empty($r->sound_hash) && !empty($r->sound_ext)) @unlink(OPENCORD_ROOT . '/storage/media/sounds/' . $r->guild_id . '_' . $r->sound_hash . '.' . $r->sound_ext); http_response_code(204); exit;
+    });
+
+    $router->get('/api/v9/soundboard-default-sounds', static function (): void {
+        // OpenCord currently has no bundled global sound catalog. Guild sounds
+        // are returned by the guild-scoped endpoint and are never fabricated.
+        response::json([]);
+    });
+    $router->put('/api/v9/channels/{channel_id}/voice-status', static function (array $p) use ($queue, $members): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        if ($channel->guild_id === null || !in_array((int)$channel->type, [2, 13], true)) response::notFound();
+        $member = Community::requireMembership((string)$channel->guild_id, $user)[1];
+        Community::requirePermission($member, 16);
+        $body = response::body();
+        $status = isset($body['status']) ? trim((string)$body['status']) : null;
+        if ($status !== null && mb_strlen($status) > 500) response::json(['message' => 'Voice channel status must be 500 characters or fewer', 'code' => 50035], 400);
+        global $db;
+        $db->table('channels')->where('id', $channel->id)->update(['voice_status' => ($status === '' ? null : $status)]);
+        $data = [
+            'guild_id' => (string)$channel->guild_id,
+            'channel_id' => (string)$channel->id,
+            'status' => $status === '' ? null : $status,
+        ];
+        $queue($members((string)$channel->guild_id), 'VOICE_CHANNEL_STATUS_UPDATE', $data);
+        http_response_code(204); exit;
     });
     $router->post('/api/v9/stage-instances', static function () use ($queue, $members): void {
         $user = authentication::requireUser(); $b = response::body(); $channelId = (string)($b['channel_id'] ?? ''); $channel = DiscordSerializer::requireChannel($channelId, $user); if ($channel->guild_id === null) response::notFound(); $m = Community::requireMembership((string)$channel->guild_id, $user)[1]; Community::requirePermission($m, 32); global $db; $topic = trim((string)($b['topic'] ?? '')); if ($topic === '' || mb_strlen($topic) > 120) response::json(['message' => 'Invalid stage topic', 'code' => 50035], 400); $db->table('stage_instances')->insert(['channel_id' => $channelId, 'guild_id' => $channel->guild_id, 'topic' => $topic, 'privacy_level' => (int)($b['privacy_level'] ?? 2), 'discoverable_disabled' => 1, 'created_at' => date('Y-m-d H:i:s')]); $r = $db->table('stage_instances')->where('channel_id', $channelId)->first(); $data = ['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'channel_id' => (string)$r->channel_id, 'topic' => (string)$r->topic, 'privacy_level' => (int)$r->privacy_level, 'discoverable_disabled' => true]; $queue($members((string)$channel->guild_id), 'STAGE_INSTANCE_CREATE', $data); response::json($data, 201);
@@ -588,6 +1471,12 @@ return static function (router $router): void {
         http_response_code(204); exit;
     });
 
+    $router->get('/api/v9/guilds/{guild_id}/basic', static function (array $p): void {
+        $user = authentication::requireUser();
+        [$guild, $membership] = Community::requireMembership($p['guild_id'], $user);
+        response::json(DiscordSerializer::guild($guild, $membership));
+    });
+
     // Guild onboarding configuration is persisted and returned as the client's documented shape.
     $router->get('/api/v9/guilds/{guild_id}/onboarding', static function (array $p) use ($membership, $json): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db; $r = $db->table('guild_onboarding')->where('guild_id', $p['guild_id'])->first(); response::json(['guild_id' => (string)$p['guild_id'], 'enabled' => $r ? (bool)$r->enabled : false, 'mode' => $r ? (int)$r->mode : 0, 'default_channel_ids' => $r ? $json($r->default_channel_ids_json) : [], 'prompts' => $r ? $json($r->prompts_json) : [], 'rules_channel_id' => null, 'welcome_channels' => []]);
@@ -620,6 +1509,49 @@ return static function (router $router): void {
         else { $db->table('guild_application_commands')->insert(['guild_id' => $p['guild_id'], 'application_id' => $p['application_id'], 'name' => $name] + $values); $existing = $db->table('guild_application_commands')->where('guild_id', $p['guild_id'])->where('application_id', $p['application_id'])->where('name', $name)->first(); }
         response::json(['id' => (string)$existing->id, 'application_id' => (string)$p['application_id'], 'guild_id' => (string)$p['guild_id'], 'name' => $name, 'description' => $desc, 'options' => $b['options'] ?? [], 'type' => (int)($b['type'] ?? 1), 'default_member_permissions' => $values['default_member_permissions'], 'dm_permission' => (bool)$values['dm_permission'], 'nsfw' => (bool)$values['nsfw'], 'version' => $values['version']], $existing ? 200 : 201);
     });
+    $router->get('/api/v9/channels/{channel_id}/application-commands/search', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $commands = [];
+        if ($channel->guild_id !== null) {
+            Community::requireMembership((string)$channel->guild_id, $user);
+            $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
+            $query = $db->table('guild_application_commands')->where('guild_id', $channel->guild_id);
+            $search = trim((string)($_GET['query'] ?? $_GET['name'] ?? ''));
+            if ($search !== '') {
+                if (mb_strlen($search) > 100) response::json(['message' => 'Command search query is too long', 'code' => 50035], 400);
+                $needle = '%' . addcslashes($search, '%_\\') . '%';
+                $query->where('name', 'LIKE', $needle);
+            }
+            if (!empty($_GET['application_id']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['application_id'])) {
+                $query->where('application_id', (string)$_GET['application_id']);
+            }
+            foreach ($query->orderBy('name', 'asc')->limit($limit)->get() as $row) {
+                $commands[] = [
+                    'id' => (string)$row->id,
+                    'application_id' => (string)$row->application_id,
+                    'guild_id' => (string)$row->guild_id,
+                    'name' => (string)$row->name,
+                    'description' => (string)$row->description,
+                    'options' => $json($row->options_json),
+                    'type' => (int)$row->type,
+                    'default_member_permissions' => $row->default_member_permissions,
+                    'dm_permission' => (bool)$row->dm_permission,
+                    'nsfw' => (bool)$row->nsfw,
+                    'version' => (string)$row->version,
+                ];
+            }
+        }
+        response::json([
+            'application_commands' => $commands,
+            'applications' => [],
+            'users' => [],
+            'integrations' => [],
+            'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+        ]);
+    });
+
     $router->delete('/api/v9/applications/{application_id}/guilds/{guild_id}/commands/{command_id}', static function (array $p) use ($requireGuildPermission): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db;
         $db->table('guild_application_commands')->where('id', $p['command_id'])->where('application_id', $p['application_id'])->where('guild_id', $p['guild_id'])->delete(); http_response_code(204); exit;
