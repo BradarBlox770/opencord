@@ -253,6 +253,7 @@ The original client also contains attachment upload negotiation and additional G
 - Full bot application command discovery and interaction execution. OpenCord now exposes its locally stored guild-command search index, but does not implement bot-token/application registration, command callbacks, or the `/interactions` execution pipeline.
 - Voice/RTC media transport, calls, screen sharing, and stream transport. Voice channel status and voice-start metadata are persisted and exposed through REST/Gateway metadata, but that is not an audio relay.
 - Complete advanced permission, moderation, audit-log, and onboarding parity.
+- Voice state updates are restricted to members with effective `VIEW_CHANNEL` and `CONNECT` permissions, including category/channel overwrites. Stale device disconnects are ignored so an older session cannot clear a newer session's voice state.
 
 ## Explicit exclusions
 
