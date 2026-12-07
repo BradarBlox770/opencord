@@ -851,7 +851,9 @@ return static function (router $router): void {
             response::json(['message' => 'Direct message channels cannot be renamed', 'code' => 50013], 403);
         }
 
-        $db->table('channels')->where('id', $channel->id)->update($updates);
+        if ($updates) {
+            $db->table('channels')->where('id', $channel->id)->update($updates);
+        }
         if ($overwriteInputs !== null) {
             $db->table('channel_permission_overwrites')->where('channel_id', $channel->id)->delete();
             foreach ($overwriteInputs as $overwrite) {
