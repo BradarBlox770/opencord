@@ -21,7 +21,7 @@ OpenCord is a local-first PHP/MariaDB private-host backend foundation paired wit
 
 1. Create a MariaDB database and user.
 2. For a new database, import `migrations/schema.sql`.
-3. For a database created with an earlier OpenCord version, import the migrations in order: `migrations/002_chat_features.sql`, `migrations/003_community_features.sql`, then `migrations/004_relationship_nicknames.sql`. The third migration adds profile metadata, guild metadata, roles, role assignments, invites, bans, and channel permission overwrites. The fourth adds per-relationship nicknames.
+3. For an existing database, apply every migration that has not already been applied, in numeric order: `002_chat_features.sql` through `007_advanced_user_profiles.sql`. Do not re-run a migration that has already been applied. Fresh databases can import `migrations/schema.sql` instead.
 4. Run `composer install` if dependencies are not already present.
 5. Copy `.env.example` to `.env`.
 6. Set `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, and a long random `APP_KEY`.
@@ -38,26 +38,15 @@ Then open `http://127.0.0.1:8080/app`. The browser client automatically uses `ht
 
 The hashed client bundles live in the project-level `assets/` directory. `public/index.php` serves only files resolved inside that directory, so the rest of the project root is not exposed as the document root.
 
-## Implemented HTTP API
+## HTTP API coverage
 
-The current implementation covers the following core routes:
+The current backend registers **171 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
-- Authentication: `POST /api/v9/auth/login`, `POST /api/v9/auth/register`, `POST /api/v9/auth/logout`.
-- Account: `GET /api/v9/users/@me`, `PATCH /api/v9/users/@me`, `POST /api/v9/users/@me/delete`.
-- Account settings: `GET` and `PATCH /api/v9/users/@me/settings`.
-- Relationships: `GET /api/v9/users/@me/relationships`, `PUT`, `PATCH`, and `DELETE /api/v9/users/@me/relationships/{user_id}`, `DELETE /api/v9/users/@me/relationships` for clearing incoming requests, plus `POST /api/v9/users/@me/relationships`. Friend requests accept the original client's `username`/`discriminator` payload as well as a numeric user ID. Relationship states include friend, blocked, incoming request, and outgoing request; relationship nicknames are persisted.
-- Profiles and user discovery: `GET /api/v9/users/{user_id}`, `GET /api/v9/users/{user_id}/profile`, `GET/PATCH /api/v9/users/@me/profile`, and `GET /api/v9/users/search`. Account editing supports display name, username, bio, pronouns, accent color, avatar, and banner. Image data URIs are validated and stored locally (8 MB per image).
-- Guilds and communities: `GET /api/v9/users/@me/guilds`, `POST /api/v9/guilds`, `GET`/`PATCH /api/v9/guilds/{guild_id}`, `GET /api/v9/guilds/{guild_id}/preview`, both owner deletion routes, and `DELETE /api/v9/users/@me/guilds/{guild_id}`. Guild settings include name, description, icon, locale, verification level, notifications, and content filter.
-- Members and moderation: `GET /api/v9/guilds/{guild_id}/members`, `GET /api/v9/guilds/{guild_id}/members/search`, member lookup/update/kick routes, plus guild ban list/add/remove routes. Member results include nicknames and role IDs.
-- Roles and permissions: `GET`/`POST /api/v9/guilds/{guild_id}/roles`, `PATCH` for role-position batches and individual roles, `DELETE` for individual roles, member role assignment/removal, and channel permission-overwrite `PUT`/`DELETE` routes. The implementation covers common permission bitfields and role/member overwrites; Discord's entire permission and hierarchy model is not yet reproduced.
-- Invites: `POST /api/v9/guilds/{guild_id}/invites`, `POST /api/v9/channels/{channel_id}/invites`, `GET /api/v9/guilds/{guild_id}/invites`, and `GET`/`POST`/`DELETE /api/v9/invites/{code}`. Invite expiration and usage limits are stored in MariaDB.
-- Server channels: `GET`/`POST /api/v9/guilds/{guild_id}/channels`, and `GET`/`PATCH`/`DELETE /api/v9/channels/{channel_id}`. Text, voice, category, and announcement channel types can be created; channel visibility and message-send permissions are checked.
-- Direct messages and groups: `GET` and `POST /api/v9/users/@me/channels`, `GET /api/v9/users/@me/dms/{recipient_id}`, `POST /api/v9/users/@me/channels/bulk-leave`, participant add/remove routes for group DMs, and `DELETE /api/v9/channels/{channel_id}` to hide a DM locally without deleting the other participant's conversation. Group DMs support up to 10 total participants and editable names/icons.
-- Channels and messages: `GET`, `PATCH`, and `DELETE /api/v9/channels/{channel_id}`, `GET` and `POST /api/v9/channels/{channel_id}/messages`, `PATCH` and `DELETE /api/v9/channels/{channel_id}/messages/{message_id}`.
-- Client bootstrap: `GET /api/v9/experiments` returns an empty experiment set; `POST /api/v9/science` accepts and discards telemetry.
-- Gateway discovery: `GET /api/v9/gateway`.
+The route inventory is maintained in [`../docs/API-COVERAGE.md`](../docs/API-COVERAGE.md). It lists every registered method/path and separates client-observed contracts from known gaps. Important original-client contracts now include guild-scoped message search, ban search, the `/messages/pins` route family, and pin acknowledgement.
 
-This is not full Discord API compatibility. The routes above cover a practical subset of the client, but the implementation still needs end-to-end verification against the exact bundled client. General message attachments, full message search, reactions, threads, application commands/interactions, billing, voice/RTC, and several advanced moderation and permission flows are not implemented as complete subsystems.
+A registered route is not automatically a complete implementation. Some response filters, pagination modes, binary upload flows, Gateway opcodes, and private client behaviors remain partial or unimplemented. The original bundled client uses attachment upload negotiation before message creation; OpenCord does not yet claim complete attachment upload compatibility.
+
+Billing, subscriptions, payment sources, checkout, Nitro purchases, Orbs, quests, and related purchase/reward systems are explicitly out of scope. Nitro status is manually managed in the `users` table with `is_nitro`, `nitro`, and `nitro_since`.
 
 ## Gateway and real-time events
 
