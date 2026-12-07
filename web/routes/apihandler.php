@@ -711,6 +711,17 @@ return static function (router $router): void {
         response::json(DiscordSerializer::channel($channel, true, (string)$user->id));
     });
 
+    $router->get('/api/v9/channels/{channel_id}/messages/{message_id}', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $serialized = DiscordSerializer::message($message, (string)$user->id);
+        if ($serialized === null) response::notFound();
+        response::json($serialized);
+    });
+
     $router->get('/api/v9/channels/{channel_id}/messages', static function (array $params): void {
         $user = authentication::requireUser();
         $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
