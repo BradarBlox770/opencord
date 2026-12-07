@@ -433,7 +433,9 @@ return static function (router $router): void {
         $role = $db->table('guild_roles')->where('guild_id', $params['guild_id'])->where('id', $params['role_id'])->first();
         if (!$role && (string)$params['role_id'] !== (string)$params['guild_id']) response::notFound();
         $limit = max(1, min(100, (int)($_GET['limit'] ?? 100)));
-        $query = $db->table('guild_member_roles')->where('guild_id', $params['guild_id'])->where('role_id', $params['role_id']);
+        $query = (string)$params['role_id'] === (string)$params['guild_id']
+            ? $db->table('guild_members')->where('guild_id', $params['guild_id'])
+            : $db->table('guild_member_roles')->where('guild_id', $params['guild_id'])->where('role_id', $params['role_id']);
         if (!empty($_GET['after']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['after'])) $query->where('user_id', '>', (string)$_GET['after']);
         $rows = $query->orderBy('user_id', 'asc')->limit($limit + 1)->get();
         $hasMore = count($rows) > $limit;
