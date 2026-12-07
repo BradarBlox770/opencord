@@ -17,8 +17,8 @@ class QueryPool {
     if (sql.includes('FROM guild_soundboard_sounds')) {
       return [[{ id: '700', name: 'Bell', volume: '0.75', emoji_id: null, emoji_name: '🔔', creator_id: '100' }]];
     }
-    if (sql.includes('SELECT id, voice_status, voice_start_time FROM channels')) {
-      return [[{ id: '301', voice_status: 'Meeting', voice_start_time: new Date('2026-12-07T10:00:00Z') }]];
+    if (sql.includes('SELECT id, voice_status, UNIX_TIMESTAMP(voice_start_time)')) {
+      return [[{ id: '301', voice_status: 'Meeting', voice_start_time_unix: 1796637600 }]];
     }
     if (sql.includes('SELECT channel_id, session_id FROM gateway_voice_states')) return [[]];
     if (sql.includes('INSERT INTO gateway_voice_states')) return [{ affectedRows: 1 }];
@@ -107,7 +107,7 @@ test('channel info repository limits fields to requested voice metadata', async 
   const rows = await database.getChannelInfo('200', ['301', 'invalid', '302'], ['status', 'voice_start_time', 'email']);
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0], {
-    id: '301', status: 'Meeting', voice_start_time: Math.floor(new Date('2026-12-07T10:00:00Z').getTime() / 1000),
+    id: '301', status: 'Meeting', voice_start_time: 1796637600,
   });
   assert.match(pool.calls[0].sql, /type IN \(2, 13\)/);
   assert.deepEqual(pool.calls[0].params, ['200', '301', '302']);
