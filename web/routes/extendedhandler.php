@@ -956,6 +956,25 @@ return static function (router $router): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db; $rows = $db->table('guild_emojis')->where('guild_id', $p['guild_id'])->get(); $out = [];
         foreach ($rows as $r) $out[] = ['id' => (string)$r->id, 'name' => (string)$r->name, 'roles' => [], 'user' => null, 'require_colons' => true, 'managed' => false, 'animated' => (bool)$r->animated, 'available' => true]; response::json($out);
     });
+    $router->get('/api/v9/guilds/{guild_id}/emojis/{emoji_id}', static function (array $p) use ($membership): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $emoji = $db->table('guild_emojis')->where('guild_id', $p['guild_id'])->where('id', $p['emoji_id'])->first();
+        if (!$emoji) response::notFound();
+        $creator = $db->table('users')->where('id', $emoji->creator_id)->first();
+        response::json([
+            'id' => (string)$emoji->id,
+            'name' => (string)$emoji->name,
+            'roles' => [],
+            'user' => $creator ? authentication::serializeUser($creator) : null,
+            'require_colons' => true,
+            'managed' => false,
+            'animated' => (bool)$emoji->animated,
+            'available' => true,
+        ]);
+    });
+
     $router->post('/api/v9/guilds/{guild_id}/emojis', static function (array $p) use ($requireGuildPermission, $queue, $members, $audit): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 8); $body = response::body(); global $db; $name = trim((string)($body['name'] ?? ''));
         if (!preg_match('/^[a-zA-Z0-9_]{2,32}$/', $name) || empty($body['image'])) response::json(['message' => 'Invalid emoji payload', 'code' => 50035], 400);
@@ -1322,6 +1341,12 @@ return static function (router $router): void {
         $db->table('channels')->where('id', $channel->id)->update(['last_message_id' => $messageId]);
         if (isset($_GET['wait']) && $_GET['wait'] === 'true') { $message = $db->table('messages')->where('id', $messageId)->first(); response::json(DiscordSerializer::message($message)); }
         http_response_code(204); exit;
+    });
+
+    $router->get('/api/v9/guilds/{guild_id}/basic', static function (array $p): void {
+        $user = authentication::requireUser();
+        [$guild, $membership] = Community::requireMembership($p['guild_id'], $user);
+        response::json(DiscordSerializer::guild($guild, $membership));
     });
 
     // Guild onboarding configuration is persisted and returned as the client's documented shape.
