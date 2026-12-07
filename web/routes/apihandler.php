@@ -651,6 +651,7 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
         $body = response::body();
+        global $db;
         $updates = [];
 
         if (array_key_exists('name', $body)) {
@@ -733,7 +734,6 @@ return static function (router $router): void {
             response::json(DiscordSerializer::channel($channel, true, (string)$user->id));
         }
 
-        global $db;
         if ($channel->guild_id !== null) {
             $membership = $db->table('guild_members')
                 ->where('guild_id', $channel->guild_id)
