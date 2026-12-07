@@ -301,6 +301,22 @@ return static function (router $router): void {
         response::json(Community::member($membership, (string)$params['guild_id']));
     });
 
+    $router->patch('/api/v9/guilds/{guild_id}/members/@me', static function (array $params) use ($queueGuildEvent): void {
+        $user = authentication::requireUser();
+        [$guild, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
+        $body = response::body();
+        if (!array_key_exists('nick', $body)) response::json(['message' => 'No supported member fields were supplied', 'code' => 50035], 400);
+        $nick = $body['nick'] === null ? null : trim((string)$body['nick']);
+        if ($nick !== null && mb_strlen($nick) > 32) response::json(['message' => 'Nickname is too long', 'code' => 50035], 400);
+        global $db;
+        $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $user->id)
+            ->update(['nick' => $nick === '' ? null : $nick]);
+        $fresh = $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $user->id)->first();
+        $memberPayload = Community::member($fresh, (string)$guild->id);
+        $queueGuildEvent((string)$guild->id, 'GUILD_MEMBER_UPDATE', $memberPayload + ['guild_id' => (string)$guild->id]);
+        response::json($memberPayload);
+    });
+
     $router->patch('/api/v9/guilds/{guild_id}/members/@me/nick', static function (array $params): void {
         $user = authentication::requireUser();
         [, $membership] = Community::requireMembership((string)$params['guild_id'], $user);
