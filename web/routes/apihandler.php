@@ -913,7 +913,7 @@ return static function (router $router): void {
         foreach (array_values($files) as $index => $file) {
             if (!is_array($file)) response::json(['message' => 'Invalid attachment descriptor', 'code' => 50035], 400);
             $clientId = (string)($file['id'] ?? $index);
-            $filename = basename(str_replace('\\\\', '/', trim((string)($file['filename'] ?? ''))));
+            $filename = basename(str_replace('\\', '/', trim((string)($file['filename'] ?? ''))));
             $size = (int)($file['file_size'] ?? $file['size'] ?? 0);
             $contentType = trim((string)($file['content_type'] ?? 'application/octet-stream'));
             if (!preg_match('/^[0-9]{1,4}$/', $clientId) || $filename === '' || mb_strlen($filename) > 255
