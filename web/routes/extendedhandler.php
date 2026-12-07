@@ -988,8 +988,90 @@ return static function (router $router): void {
         $r = $db->table('guild_soundboard_sounds')->where('guild_id', $p['guild_id'])->where('creator_id', $user->id)->orderBy('id', 'desc')->first(); $soundUrl = '/soundboard-sounds/' . $r->id; $db->table('guild_soundboard_sounds')->where('id', $r->id)->update(['sound_url' => $soundUrl]); $audit($p['guild_id'], (string)$user->id, (string)$r->id, 190);
         response::json(['sound_id' => (string)$r->id, 'name' => $name, 'volume' => (float)$r->volume, 'emoji_id' => $r->emoji_id === null ? null : (string)$r->emoji_id, 'emoji_name' => $r->emoji_name, 'guild_id' => (string)$p['guild_id'], 'available' => true, 'user' => authentication::serializeUser($user)], 201);
     });
+    $router->get('/api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}', static function (array $p) use ($membership): void {
+        $user = authentication::requireUser();
+        $membership($p['guild_id'], $user);
+        global $db;
+        $row = $db->table('guild_soundboard_sounds')->where('id', $p['sound_id'])->where('guild_id', $p['guild_id'])->first();
+        if (!$row) response::notFound();
+        response::json([
+            'sound_id' => (string)$row->id,
+            'name' => (string)$row->name,
+            'volume' => (float)$row->volume,
+            'emoji_id' => $row->emoji_id === null ? null : (string)$row->emoji_id,
+            'emoji_name' => $row->emoji_name,
+            'guild_id' => (string)$row->guild_id,
+            'available' => true,
+            'user' => $db->table('users')->where('id', $row->creator_id)->first()
+                ? authentication::serializeUser($db->table('users')->where('id', $row->creator_id)->first()) : null,
+        ]);
+    });
+    $router->patch('/api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}', static function (array $p) use ($requireGuildPermission, $audit): void {
+        $user = authentication::requireUser();
+        $requireGuildPermission($p['guild_id'], $user, 32);
+        $body = response::body();
+        global $db;
+        $row = $db->table('guild_soundboard_sounds')->where('id', $p['sound_id'])->where('guild_id', $p['guild_id'])->first();
+        if (!$row) response::notFound();
+        $updates = [];
+        if (array_key_exists('name', $body)) {
+            $name = trim((string)$body['name']);
+            if ($name === '' || mb_strlen($name) > 32) response::json(['message' => 'Sound name must contain 1 to 32 characters', 'code' => 50035], 400);
+            $updates['name'] = $name;
+        }
+        if (array_key_exists('volume', $body)) {
+            $volume = (float)$body['volume'];
+            if (!is_finite($volume) || $volume < 0 || $volume > 1) response::json(['message' => 'Sound volume must be between 0 and 1', 'code' => 50035], 400);
+            $updates['volume'] = $volume;
+        }
+        if (array_key_exists('emoji_id', $body)) $updates['emoji_id'] = $body['emoji_id'] === null ? null : (string)$body['emoji_id'];
+        if (array_key_exists('emoji_name', $body)) {
+            $emojiName = $body['emoji_name'] === null ? null : trim((string)$body['emoji_name']);
+            if ($emojiName !== null && mb_strlen($emojiName) > 32) response::json(['message' => 'Emoji name is too long', 'code' => 50035], 400);
+            $updates['emoji_name'] = $emojiName;
+        }
+        if ($updates) {
+            $db->table('guild_soundboard_sounds')->where('id', $row->id)->update($updates);
+            $audit($p['guild_id'], (string)$user->id, (string)$row->id, 191, null, $updates);
+            $row = $db->table('guild_soundboard_sounds')->where('id', $row->id)->first();
+        }
+        response::json([
+            'sound_id' => (string)$row->id,
+            'name' => (string)$row->name,
+            'volume' => (float)$row->volume,
+            'emoji_id' => $row->emoji_id === null ? null : (string)$row->emoji_id,
+            'emoji_name' => $row->emoji_name,
+            'guild_id' => (string)$row->guild_id,
+            'available' => true,
+        ]);
+    });
     $router->delete('/api/v9/guilds/{guild_id}/soundboard-sounds/{sound_id}', static function (array $p) use ($requireGuildPermission): void {
         $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db; $r = $db->table('guild_soundboard_sounds')->where('id', $p['sound_id'])->where('guild_id', $p['guild_id'])->first(); if (!$r) response::notFound(); $db->table('guild_soundboard_sounds')->where('id', $r->id)->delete(); if (!empty($r->sound_hash) && !empty($r->sound_ext)) @unlink(OPENCORD_ROOT . '/storage/media/sounds/' . $r->guild_id . '_' . $r->sound_hash . '.' . $r->sound_ext); http_response_code(204); exit;
+    });
+
+    $router->get('/api/v9/soundboard-default-sounds', static function (): void {
+        // OpenCord currently has no bundled global sound catalog. Guild sounds
+        // are returned by the guild-scoped endpoint and are never fabricated.
+        response::json([]);
+    });
+    $router->put('/api/v9/channels/{channel_id}/voice-status', static function (array $p) use ($queue, $members): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        if ($channel->guild_id === null || !in_array((int)$channel->type, [2, 13], true)) response::notFound();
+        $member = Community::requireMembership((string)$channel->guild_id, $user)[1];
+        Community::requirePermission($member, 16);
+        $body = response::body();
+        $status = isset($body['status']) ? trim((string)$body['status']) : null;
+        if ($status !== null && mb_strlen($status) > 500) response::json(['message' => 'Voice channel status must be 500 characters or fewer', 'code' => 50035], 400);
+        global $db;
+        $db->table('channels')->where('id', $channel->id)->update(['voice_status' => ($status === '' ? null : $status)]);
+        $data = [
+            'guild_id' => (string)$channel->guild_id,
+            'channel_id' => (string)$channel->id,
+            'status' => $status === '' ? null : $status,
+        ];
+        $queue($members((string)$channel->guild_id), 'VOICE_CHANNEL_STATUS_UPDATE', $data);
+        http_response_code(204); exit;
     });
     $router->post('/api/v9/stage-instances', static function () use ($queue, $members): void {
         $user = authentication::requireUser(); $b = response::body(); $channelId = (string)($b['channel_id'] ?? ''); $channel = DiscordSerializer::requireChannel($channelId, $user); if ($channel->guild_id === null) response::notFound(); $m = Community::requireMembership((string)$channel->guild_id, $user)[1]; Community::requirePermission($m, 32); global $db; $topic = trim((string)($b['topic'] ?? '')); if ($topic === '' || mb_strlen($topic) > 120) response::json(['message' => 'Invalid stage topic', 'code' => 50035], 400); $db->table('stage_instances')->insert(['channel_id' => $channelId, 'guild_id' => $channel->guild_id, 'topic' => $topic, 'privacy_level' => (int)($b['privacy_level'] ?? 2), 'discoverable_disabled' => 1, 'created_at' => date('Y-m-d H:i:s')]); $r = $db->table('stage_instances')->where('channel_id', $channelId)->first(); $data = ['id' => (string)$r->id, 'guild_id' => (string)$r->guild_id, 'channel_id' => (string)$r->channel_id, 'topic' => (string)$r->topic, 'privacy_level' => (int)$r->privacy_level, 'discoverable_disabled' => true]; $queue($members((string)$channel->guild_id), 'STAGE_INSTANCE_CREATE', $data); response::json($data, 201);
