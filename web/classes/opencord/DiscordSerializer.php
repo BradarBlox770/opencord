@@ -307,40 +307,67 @@ final class DiscordSerializer
         $permissions = Community::memberPermissions((string)$channel->guild_id, $membership);
         if (Community::hasPermission($membership, 8) || ($permissions & 8) === 8) return $permissions;
 
-        // Threads inherit the parent channel's permission overwrites.
-        $permissionChannel = $channel;
-        if (!empty($channel->parent_id)) {
-            $parent = $db->table('channels')->where('id', $channel->parent_id)->where('guild_id', $channel->guild_id)->first();
-            if ($parent) $permissionChannel = $parent;
-        }
         $roleRows = $db->table('guild_member_roles')
             ->where('guild_id', $channel->guild_id)
             ->where('user_id', $user->id)
             ->get();
         $roleIds = [(string)$channel->guild_id];
         foreach ($roleRows as $roleRow) $roleIds[] = (string)$roleRow->role_id;
-        $allow = 0;
-        $deny = 0;
-        foreach (array_unique($roleIds) as $roleId) {
-            $overwrite = $db->table('channel_permission_overwrites')
+        $roleIds = array_values(array_unique($roleIds));
+
+        $permissionChannels = [];
+        if (!empty($channel->parent_id) && in_array((int)$channel->type, [10, 11, 12], true)) {
+            // Threads inherit the permissions of their parent text/forum channel.
+            $parent = $db->table('channels')->where('id', $channel->parent_id)->where('guild_id', $channel->guild_id)->first();
+            if ($parent) $permissionChannels[] = $parent;
+        } elseif (!empty($channel->parent_id)) {
+            // A text/voice child of a category inherits category overwrites first,
+            // then applies its own channel overwrites on top.
+            $parent = $db->table('channels')->where('id', $channel->parent_id)->where('guild_id', $channel->guild_id)->first();
+            if ($parent && (int)$parent->type === 4) $permissionChannels[] = $parent;
+            $permissionChannels[] = $channel;
+        } else {
+            $permissionChannels[] = $channel;
+        }
+
+        foreach ($permissionChannels as $permissionChannel) {
+            $everyoneOverwrite = $db->table('channel_permission_overwrites')
                 ->where('channel_id', $permissionChannel->id)
-                ->where('target_id', $roleId)
+                ->where('target_id', (string)$channel->guild_id)
                 ->where('target_type', 0)
                 ->first();
-            if ($overwrite) {
-                $allow |= (int)$overwrite->allow_permissions;
-                $deny |= (int)$overwrite->deny_permissions;
+            if ($everyoneOverwrite) {
+                $permissions = ($permissions | (int)$everyoneOverwrite->allow_permissions)
+                    & ~(int)$everyoneOverwrite->deny_permissions;
+            }
+
+            $roleAllow = 0;
+            $roleDeny = 0;
+            foreach ($roleIds as $roleId) {
+                if ($roleId === (string)$channel->guild_id) continue;
+                $overwrite = $db->table('channel_permission_overwrites')
+                    ->where('channel_id', $permissionChannel->id)
+                    ->where('target_id', $roleId)
+                    ->where('target_type', 0)
+                    ->first();
+                if ($overwrite) {
+                    $roleAllow |= (int)$overwrite->allow_permissions;
+                    $roleDeny |= (int)$overwrite->deny_permissions;
+                }
+            }
+            $permissions = ($permissions | $roleAllow) & ~$roleDeny;
+
+            $memberOverwrite = $db->table('channel_permission_overwrites')
+                ->where('channel_id', $permissionChannel->id)
+                ->where('target_id', (string)$user->id)
+                ->where('target_type', 1)
+                ->first();
+            if ($memberOverwrite) {
+                $permissions = ($permissions | (int)$memberOverwrite->allow_permissions)
+                    & ~(int)$memberOverwrite->deny_permissions;
             }
         }
-        $permissions = ($permissions | $allow) & ~$deny;
-        $memberOverwrite = $db->table('channel_permission_overwrites')
-            ->where('channel_id', $permissionChannel->id)
-            ->where('target_id', $user->id)
-            ->where('target_type', 1)
-            ->first();
-        if ($memberOverwrite) {
-            $permissions = ($permissions | (int)$memberOverwrite->allow_permissions) & ~(int)$memberOverwrite->deny_permissions;
-        }
+
         return $permissions;
     }
 
