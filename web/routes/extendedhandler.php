@@ -379,7 +379,10 @@ return static function (router $router): void {
         $type = $isForum ? 11 : (int)($body['type'] ?? 11);
         if (!in_array($type, [10, 11, 12], true)) response::json(['message' => 'Invalid thread type', 'code' => 50035], 400);
         $requiredPermission = $type === 12 ? 68719476736 : 34359738368;
-        Community::requirePermission($member, $requiredPermission);
+        $parentPermissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        if (($parentPermissions & $requiredPermission) !== $requiredPermission && ($parentPermissions & 8) !== 8) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
         $duration = (int)($body['auto_archive_duration'] ?? ($parent->default_auto_archive_duration ?? 1440));
         if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
         $appliedTags = $body['applied_tags'] ?? [];
@@ -519,8 +522,11 @@ return static function (router $router): void {
         global $db;
         $starter = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $parent->id)->first();
         if (!$starter || $parent->guild_id === null) response::notFound();
-        $member = Community::requireMembership((string)$parent->guild_id, $user)[1];
-        Community::requirePermission($member, 34359738368);
+        Community::requireMembership((string)$parent->guild_id, $user);
+        $parentPermissions = DiscordSerializer::effectiveChannelPermissions($parent, $user);
+        if (($parentPermissions & 34359738368) !== 34359738368 && ($parentPermissions & 8) !== 8) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
         $body = response::body();
         $name = trim((string)($body['name'] ?? ''));
         if ($name === '' || mb_strlen($name) > 100) response::json(['message' => 'Invalid thread name', 'code' => 50035], 400);
