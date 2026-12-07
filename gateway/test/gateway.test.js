@@ -336,3 +336,24 @@ test('Gateway includes operator-managed custom status in friend presence payload
   assert.equal(custom.state, 'Building OpenCord');
   assert.equal(custom.emoji.name, '🛠️');
 });
+
+test('REQUEST_GUILD_MEMBERS forwards user filters and includes requested online presences', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: { status: 'online' } } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+
+  let received;
+  fixture.repository.getGuildMembers = async (guildId, limit, filters) => {
+    received = { guildId, limit, filters };
+    return [{ user, roles: ['200'], nick: null }];
+  };
+  socket.receive({ op: 8, d: { guild_id: '200', user_ids: ['100', '101'], presences: true, nonce: 'member-request-1' } });
+  const chunk = await waitForPacket(socket, (packet) => packet.t === 'GUILD_MEMBERS_CHUNK' && packet.d.nonce === 'member-request-1');
+  assert.deepEqual(received, { guildId: '200', limit: 2, filters: { userIds: ['100', '101'], query: '' } });
+  assert.deepEqual(chunk.d.members.map((member) => member.user.id), ['100']);
+  assert.deepEqual(chunk.d.not_found, ['101']);
+  assert.deepEqual(chunk.d.presences.map((presence) => presence.status), ['online']);
+});
