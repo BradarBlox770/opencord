@@ -581,7 +581,7 @@ export class OpenCordGateway {
       ? [...new Set(data.fields.filter((field) => field === 'status' || field === 'voice_start_time'))]
       : [];
     if (!requestedFields.length) return;
-    const channels = await this.repository.getChannelInfo(guildId, channelIds, requestedFields);
+    const channels = await this.repository.getChannelInfo(guildId, channelIds, requestedFields, session.userId);
     this.dispatch(session, 'CHANNEL_INFO', {
       guild_id: guildId,
       channels: Array.isArray(channels) ? channels : [],
