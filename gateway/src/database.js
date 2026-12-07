@@ -420,21 +420,79 @@ export class OpenCordDatabase {
   }
 
   async setVoiceState({ guildId, channelId, userId, sessionId, selfDeaf = false, selfMute = false, selfVideo = false, selfStream = false }) {
+    const guild = String(guildId);
+    const user = String(userId);
+    const [existing] = await this.pool.execute(
+      'SELECT channel_id, session_id FROM gateway_voice_states WHERE guild_id = ? AND user_id = ? LIMIT 1',
+      [guild, user],
+    );
+    const previousChannelId = existing[0]?.channel_id == null ? null : String(existing[0].channel_id);
+
     if (channelId == null) {
-      await this.pool.execute('DELETE FROM gateway_voice_states WHERE guild_id = ? AND user_id = ?', [String(guildId), String(userId)]);
-      return;
+      await this.pool.execute(
+        'DELETE FROM gateway_voice_states WHERE guild_id = ? AND user_id = ? AND session_id = ?',
+        [guild, user, String(sessionId)],
+      );
+      if (previousChannelId !== null) {
+        const [remaining] = await this.pool.execute(
+          'SELECT COUNT(*) AS count FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+          [guild, previousChannelId],
+        );
+        if (Number(remaining[0]?.count ?? 0) === 0) {
+          await this.pool.execute(
+            'UPDATE channels SET voice_start_time = NULL WHERE id = ? AND guild_id = ?',
+            [previousChannelId, guild],
+          );
+        }
+      }
+      return { previousChannelId, channelId: null };
     }
+
+    const targetChannelId = String(channelId);
     await this.pool.execute(
       `INSERT INTO gateway_voice_states (guild_id, channel_id, user_id, session_id, self_deaf, self_mute, self_video, self_stream)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id), session_id = VALUES(session_id), self_deaf = VALUES(self_deaf), self_mute = VALUES(self_mute), self_video = VALUES(self_video), self_stream = VALUES(self_stream)`,
-      [String(guildId), String(channelId), String(userId), String(sessionId), selfDeaf ? 1 : 0, selfMute ? 1 : 0, selfVideo ? 1 : 0, selfStream ? 1 : 0],
+      [guild, targetChannelId, user, String(sessionId), selfDeaf ? 1 : 0, selfMute ? 1 : 0, selfVideo ? 1 : 0, selfStream ? 1 : 0],
     );
+    if (previousChannelId !== null && previousChannelId !== targetChannelId) {
+      const [remaining] = await this.pool.execute(
+        'SELECT COUNT(*) AS count FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+        [guild, previousChannelId],
+      );
+      if (Number(remaining[0]?.count ?? 0) === 0) {
+        await this.pool.execute(
+          'UPDATE channels SET voice_start_time = NULL WHERE id = ? AND guild_id = ?',
+          [previousChannelId, guild],
+        );
+      }
+    }
+    await this.pool.execute(
+      'UPDATE channels SET voice_start_time = COALESCE(voice_start_time, NOW()) WHERE id = ? AND guild_id = ?',
+      [targetChannelId, guild],
+    );
+    return { previousChannelId, channelId: targetChannelId };
   }
 
   async clearVoiceSession(sessionId) {
-    const [rows] = await this.pool.execute('SELECT guild_id, channel_id, user_id FROM gateway_voice_states WHERE session_id = ?', [String(sessionId)]);
+    const [rows] = await this.pool.execute(
+      'SELECT guild_id, channel_id, user_id FROM gateway_voice_states WHERE session_id = ?',
+      [String(sessionId)],
+    );
     await this.pool.execute('DELETE FROM gateway_voice_states WHERE session_id = ?', [String(sessionId)]);
+    const uniqueChannels = new Map(rows.map((row) => [String(row.guild_id) + ':' + String(row.channel_id), row]));
+    for (const row of uniqueChannels.values()) {
+      const [remaining] = await this.pool.execute(
+        'SELECT COUNT(*) AS count FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+        [String(row.guild_id), String(row.channel_id)],
+      );
+      if (Number(remaining[0]?.count ?? 0) === 0) {
+        await this.pool.execute(
+          'UPDATE channels SET voice_start_time = NULL WHERE id = ? AND guild_id = ?',
+          [String(row.channel_id), String(row.guild_id)],
+        );
+      }
+    }
     return rows.map((row) => ({ guildId: String(row.guild_id), channelId: String(row.channel_id), userId: String(row.user_id) }));
   }
 
