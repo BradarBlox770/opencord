@@ -922,6 +922,7 @@ return static function (router $router): void {
         if (!$target) response::notFound();
         $allow = (string)($body['allow'] ?? '0');
         $deny = (string)($body['deny'] ?? '0');
+        \opencord\Community::requirePermissionBitfieldWithinAuthority((string)$channel->guild_id, $membership, $allow);
         if (!preg_match('/^[0-9]{1,20}$/', $allow) || !preg_match('/^[0-9]{1,20}$/', $deny)) {
             response::json(['message' => 'Invalid permission bitfield', 'code' => 50035], 400);
         }
