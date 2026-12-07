@@ -279,10 +279,53 @@ return static function (router $router): void {
         if ($isForum && !$starter) response::json(['message' => 'Forum posts require a starter message', 'code' => 50035], 400);
         $content = (string)($starter['content'] ?? '');
         $embeds = isset($starter['embeds']) && is_array($starter['embeds']) ? array_slice($starter['embeds'], 0, 10) : [];
-        if ($starter && trim($content) === '' && !$embeds && empty($starter['components']) && empty($starter['attachments'])) {
-            response::json(['message' => 'A starter message must contain content, embeds, components, or attachments', 'code' => 50035], 400);
+        $components = isset($starter['components']) && is_array($starter['components']) ? array_slice($starter['components'], 0, 5) : [];
+        if ($starter && trim($content) === '' && !$embeds && !$components && empty($starter['attachments']) && empty($starter['poll']) && empty($starter['sticker_ids'])) {
+            response::json(['message' => 'A starter message must contain content, embeds, components, attachments, stickers, or a poll', 'code' => 50035], 400);
         }
         if (mb_strlen($content) > 2000) response::json(['message' => 'Starter message content is too long', 'code' => 50035], 400);
+        $starterUploads = [];
+        if (isset($starter['attachments'])) {
+            if (!is_array($starter['attachments']) || count($starter['attachments']) > 10) response::json(['message' => 'Invalid starter attachments', 'code' => 50035], 400);
+            foreach ($starter['attachments'] as $attachment) {
+                if (!is_array($attachment) || empty($attachment['uploaded_filename'])) response::json(['message' => 'Starter attachment upload has not completed', 'code' => 50035], 400);
+                $pending = $db->table('pending_uploads')
+                    ->where('object_key', (string)$attachment['uploaded_filename'])
+                    ->where('user_id', $user->id)
+                    ->where('channel_id', $parent->id)
+                    ->where('expires_at', '>', date('Y-m-d H:i:s'))
+                    ->first();
+                if (!$pending || (string)$pending->client_id !== (string)($attachment['id'] ?? '')) response::json(['message' => 'Starter attachment upload is invalid or expired', 'code' => 50035], 400);
+                try {
+                    if (!S3Storage::objectExists((string)$pending->object_key, (int)$pending->file_size)) response::json(['message' => 'Starter attachment is missing or has an unexpected size', 'code' => 50035], 400);
+                } catch (Throwable $error) {
+                    error_log('OpenCord forum attachment verification failed: ' . $error->getMessage());
+                    response::json(['message' => 'Could not verify the starter attachment', 'code' => 0], 503);
+                }
+                $starterUploads[] = ['pending' => $pending, 'description' => isset($attachment['description']) ? mb_substr((string)$attachment['description'], 0, 1024) : null];
+            }
+        }
+        $starterPoll = null;
+        if (isset($starter['poll'])) {
+            $poll = $starter['poll'];
+            if (!is_array($poll)) response::json(['message' => 'Invalid starter poll', 'code' => 50035], 400);
+            $question = trim((string)($poll['question']['text'] ?? ''));
+            $answersInput = $poll['answers'] ?? [];
+            if ($question === '' || mb_strlen($question) > 300 || !is_array($answersInput) || count($answersInput) < 2 || count($answersInput) > 10) response::json(['message' => 'Invalid poll question or answers', 'code' => 50035], 400);
+            $answers = [];
+            foreach (array_values($answersInput) as $index => $answer) {
+                $answerText = trim((string)($answer['poll_media']['text'] ?? $answer['text'] ?? ''));
+                if ($answerText === '' || mb_strlen($answerText) > 55) response::json(['message' => 'Poll answers must contain 1 to 55 characters', 'code' => 50035], 400);
+                $answers[] = ['answer_id' => $index + 1, 'text' => $answerText, 'poll_media' => ['text' => $answerText, 'emoji' => $answer['poll_media']['emoji'] ?? null]];
+            }
+            $starterPoll = [
+                'question_text' => $question,
+                'answers_json' => json_encode($answers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'duration_hours' => max(1, min(168, (int)($poll['duration'] ?? 24))),
+                'allow_multiselect' => !empty($poll['allow_multiselect']) ? 1 : 0,
+                'layout_type' => (int)($poll['layout_type'] ?? 1),
+            ];
+        }
 
         $threadId = $db->table('channels')->insert([
             'guild_id' => $parent->guild_id,
@@ -311,13 +354,31 @@ return static function (router $router): void {
                 'author_id' => $user->id,
                 'content' => $content,
                 'embeds_json' => $embeds ? json_encode($embeds, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
-                'components_json' => !empty($starter['components']) && is_array($starter['components']) ? json_encode(array_slice($starter['components'], 0, 5), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
+                'components_json' => $components ? json_encode($components, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
                 'flags' => (int)($starter['flags'] ?? 0),
                 'message_reference_json' => !empty($starter['message_reference']) ? json_encode($starter['message_reference']) : null,
+                'sticker_items_json' => isset($starter['sticker_ids']) && is_array($starter['sticker_ids']) ? json_encode(array_map(static fn ($id): array => ['id' => (string)$id, 'name' => null, 'format_type' => null])) : null,
                 'allowed_mentions_json' => !empty($starter['allowed_mentions']) && is_array($starter['allowed_mentions']) ? json_encode($starter['allowed_mentions']) : null,
                 'created_at' => date('Y-m-d H:i:s'),
             ]);
             if (!$messageId) response::json(['message' => 'Thread starter message creation failed', 'code' => 0], 500);
+            foreach ($starterUploads as $upload) {
+                $pending = $upload['pending'];
+                $db->table('message_attachments')->insert([
+                    'message_id' => $messageId,
+                    'filename' => (string)$pending->filename,
+                    'description' => $upload['description'],
+                    'content_type' => (string)$pending->content_type,
+                    'size' => (int)$pending->file_size,
+                    'url' => (string)$pending->public_url,
+                    'proxy_url' => (string)$pending->public_url,
+                    'object_key' => (string)$pending->object_key,
+                ]);
+                $db->table('pending_uploads')->where('id', $pending->id)->delete();
+            }
+            if ($starterPoll !== null) {
+                $db->table('message_polls')->insert(['message_id' => $messageId, 'expires_at' => date('Y-m-d H:i:s', time() + $starterPoll['duration_hours'] * 3600)] + $starterPoll);
+            }
             $db->table('channels')->where('id', $thread->id)->update(['last_message_id' => $messageId]);
             if (preg_match_all('/<@!?([0-9]{1,20})>/', $content, $mentionMatches)) {
                 foreach (array_unique($mentionMatches[1]) as $mentionedId) {
