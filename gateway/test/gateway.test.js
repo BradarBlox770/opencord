@@ -34,11 +34,12 @@ class FakeSocket extends EventEmitter {
 }
 
 class MemoryRepository {
-  constructor() { this.messages = []; }
+  constructor() { this.messages = []; this.guildIds = ['200']; this.relationships = []; }
   async authenticateToken(token) { return token === 'test-token' ? user : null; }
   async getReadyData() {
-    return { user, guilds: [guild], privateChannels: [], relationships: [], userSettings: {} };
+    return { user, guilds: this.guildIds.map((id) => ({ ...guild, id })), privateChannels: [], relationships: this.relationships, userSettings: {} };
   }
+  async getGuildIds() { return [...this.guildIds]; }
   async getGuildMembers() { return [{ user, roles: ['200'], nick: null }]; }
   async isGuildMember(userId, guildId) { return userId === '100' && guildId === '200'; }
   async getChannelAudience() { return ['100']; }
@@ -212,3 +213,50 @@ test('REST-backed message rows become MESSAGE_CREATE dispatches', async (t) => {
   assert.equal(message.d.channel_id, '300');
 });
 
+
+
+test('READY sends online friend presences that existed before the connection', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  fixture.repository.relationships = [{ id: '101', type: 1, user: { id: '101' } }];
+  fixture.gateway.presences.set('101', {
+    status: 'online', activities: [{ name: 'OpenCord Test', type: 0 }], since: null,
+    afk: false, client_status: { desktop: 'online' },
+  });
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: { $os: 'Windows' }, presence: {} } });
+  const friendPresence = await waitForPacket(socket, (packet) => packet.t === 'PRESENCE_UPDATE' && packet.d.user.id === '101');
+  assert.equal(friendPresence.d.status, 'online');
+  assert.equal(friendPresence.d.activities[0].name, 'OpenCord Test');
+});
+
+test('closing one device does not mark a user offline while another device is connected', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const first = fixture.connect();
+  await waitForPacket(first, (packet) => packet.op === 10);
+  first.receive({ op: 2, d: { token: 'test-token', properties: { $os: 'Windows' }, presence: { status: 'online' } } });
+  await waitForPacket(first, (packet) => packet.t === 'READY');
+
+  const second = fixture.connect();
+  await waitForPacket(second, (packet) => packet.op === 10);
+  second.receive({ op: 2, d: { token: 'test-token', properties: { $os: 'Android' }, presence: { status: 'idle' } } });
+  await waitForPacket(second, (packet) => packet.t === 'READY');
+  second.close(1000, 'second device closed');
+  assert.equal(fixture.gateway.presences.get('100').status, 'online');
+  assert.equal(fixture.gateway.presences.get('100').client_status.desktop, 'online');
+});
+
+test('new guild memberships are synchronized to connected gateway sessions', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+  fixture.repository.guildIds.push('201');
+  await fixture.gateway.pollGuildMemberships();
+  const created = await waitForPacket(socket, (packet) => packet.t === 'GUILD_CREATE' && packet.d.id === '201');
+  assert.equal(created.d.name, 'Test Guild');
+});

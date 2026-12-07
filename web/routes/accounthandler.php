@@ -171,7 +171,7 @@ return static function (router $router): void {
             $result[] = [
                 'id' => (string)$target->id,
                 'type' => (int)$relationship->type,
-                'nickname' => null,
+                'nickname' => $relationship->nickname ?? null,
                 'user' => authentication::serializeUser($target)
             ];
         }
@@ -185,16 +185,73 @@ return static function (router $router): void {
         response::json($applyRelationship($user, (string)$params['target_id'], $type));
     });
 
-    $router->patch('/api/v9/users/@me/relationships/{target_id}', static function (array $params) use ($applyRelationship): void {
+    $router->patch('/api/v9/users/@me/relationships/{target_id}', static function (array $params): void {
         $user = authentication::requireUser();
-        response::json($applyRelationship($user, (string)$params['target_id'], 1));
+        $body = response::body();
+        if (!array_key_exists('nickname', $body)) {
+            response::json(['message' => 'No valid relationship fields were supplied', 'code' => 50035], 400);
+        }
+        $nickname = $body['nickname'] === null ? null : trim((string)$body['nickname']);
+        if ($nickname !== null && mb_strlen($nickname) > 32) {
+            response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
+        }
+        global $db;
+        $relationship = $db->table('relationships')
+            ->where('user_id', $user->id)
+            ->where('target_id', $params['target_id'])
+            ->first();
+        if (!$relationship) {
+            response::notFound();
+        }
+        $db->table('relationships')
+            ->where('user_id', $user->id)
+            ->where('target_id', $params['target_id'])
+            ->update(['nickname' => $nickname === '' ? null : $nickname]);
+        $target = $db->table('users')->where('id', $params['target_id'])->first();
+        if (!$target || (int)$target->disabled === 1) {
+            response::notFound();
+        }
+        response::json([
+            'id' => (string)$target->id,
+            'type' => (int)$relationship->type,
+            'nickname' => $nickname === '' ? null : $nickname,
+            'user' => authentication::serializeUser($target)
+        ]);
     });
 
     $router->post('/api/v9/users/@me/relationships', static function () use ($applyRelationship): void {
         $user = authentication::requireUser();
         $body = response::body();
         $targetId = (string)($body['user_id'] ?? $body['id'] ?? '');
+
+        // The supplied Discord Web client sends friend requests by username
+        // and discriminator, not by numeric user_id.
+        if ($targetId === '' && isset($body['username'])) {
+            $username = trim((string)$body['username']);
+            $discriminator = (string)($body['discriminator'] ?? '0');
+            if ($username === '' || $discriminator !== '0') {
+                response::json(['message' => 'Unknown User', 'code' => 10013], 404);
+            }
+            global $db;
+            $target = $db->table('users')->where('username', $username)->first();
+            if (!$target || (int)$target->disabled === 1) {
+                response::json(['message' => 'Unknown User', 'code' => 10013], 404);
+            }
+            $targetId = (string)$target->id;
+        }
+
         response::json($applyRelationship($user, $targetId, (int)($body['type'] ?? 1)), 201);
+    });
+
+    // The Web client uses DELETE on the collection to clear incoming requests.
+    $router->delete('/api/v9/users/@me/relationships', static function (): void {
+        $user = authentication::requireUser();
+        global $db;
+        $relationshipType = isset($_GET['relationship_type']) ? (int)$_GET['relationship_type'] : 3;
+        if ($relationshipType === 3) {
+            $db->table('relationships')->where('user_id', $user->id)->where('type', 3)->delete();
+        }
+        response::json(new stdClass());
     });
 
     $router->delete('/api/v9/users/@me/relationships/{target_id}', static function (array $params): void {

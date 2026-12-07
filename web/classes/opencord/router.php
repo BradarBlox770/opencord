@@ -47,6 +47,22 @@ final class router
         }
 
         if (str_starts_with($path, '/api/')) {
+            // Unknown route means the original client requested an API that OpenCord
+            // has not registered for this HTTP method/path combination.
+            $query = [];
+            foreach ($_GET as $key => $value) {
+                if (preg_match('/authorization|token|password|secret|cookie|email|session|code|key/i', (string)$key)) {
+                    $query[$key] = '[REDACTED]';
+                } else {
+                    $query[$key] = is_scalar($value) ? mb_substr((string)$value, 0, 200) : '[complex]';
+                }
+            }
+            error_log('[OpenCord API MISSING] ' . json_encode([
+                'method' => $method,
+                'path' => $path,
+                'query' => $query,
+                'content_type' => $_SERVER['CONTENT_TYPE'] ?? null,
+            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
             response::json(['message' => 'Unknown API endpoint', 'code' => 0], 404);
         }
 

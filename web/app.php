@@ -28,6 +28,14 @@ if ($html === false) {
 
 $hostEscaped = htmlspecialchars($host, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $html = str_replace('__OPENCORD_HOST__', $hostEscaped, $html);
+
+// Install API diagnostics before the original Discord client bundles execute.
+// Sensitive fields are redacted in the browser hook; disable with API_DEBUG=false.
+$apiDebugEnabled = filter_var(oc_env('API_DEBUG', 'true'), FILTER_VALIDATE_BOOL);
+$debugBootstrap = '<script>window.OPENCORD_API_DEBUG=' . ($apiDebugEnabled ? 'true' : 'false') . ';</script>'
+    . ($apiDebugEnabled ? '<script src="/oc-api-debug.js"></script>' : '');
+$html = preg_replace('/(<script[^>]*>window\.GLOBAL_ENV\s*=.*?<\/script>)/s', '$1' . $debugBootstrap, $html, 1) ?? $html;
+
 $cdnHostJson = json_encode($host, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 $html = preg_replace('/(\"CDN_HOST\"\s*:\s*)\"[^\"]*\"/', '$1' . $cdnHostJson, $html, 1) ?? $html;
 

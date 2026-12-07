@@ -77,6 +77,8 @@ export class OpenCordGateway {
     this.pollTimer = null;
     this.polling = false;
     this.cleanupTimer = null;
+    this.guildPollTimer = null;
+    this.guildPolling = false;
   }
 
   attachSocket(ws, request, compression = null) {
@@ -202,11 +204,14 @@ export class OpenCordGateway {
       createdAt: Date.now(),
       detachedAt: null,
       presence: this.normalizePresence(data.presence),
+      presenceUpdatedAt: Date.now(),
+      clientType: this.clientType(data.properties),
+      guildIds: new Set(ready.guilds.map((guild) => String(guild.id))),
     };
     connection.session = session;
     this.sessions.set(session.id, session);
     this.addUserSession(session.userId, session.id);
-    this.presences.set(session.userId, session.presence);
+    this.presences.set(session.userId, this.aggregateUserPresence(session.userId));
 
     const request = connection.request;
     const forwardedProto = String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim();
@@ -259,8 +264,19 @@ export class OpenCordGateway {
       merged_presences: { friends: [], guilds: [] },
     });
 
+    // Friends who were already online before this session connected would
+    // otherwise never send a new PRESENCE_UPDATE to this socket.
+    for (const relationship of ready.relationships ?? []) {
+      if (Number(relationship.type) !== 1) continue;
+      const friendId = String(relationship.id ?? relationship.user?.id ?? '');
+      const friendPresence = this.presences.get(friendId);
+      if (friendId && friendPresence && friendPresence.status !== 'offline') {
+        this.dispatch(session, 'PRESENCE_UPDATE', this.presencePayload(friendId, friendPresence));
+      }
+    }
+
     logger.info('Gateway session identified', { userId: session.userId, sessionId: session.id });
-    this.broadcastPresence(session.userId, session.presence).catch((error) => {
+    this.broadcastPresence(session.userId, this.presences.get(session.userId)).catch((error) => {
       logger.warn('Initial presence broadcast failed', { error: error.message });
     });
   }
@@ -324,20 +340,64 @@ export class OpenCordGateway {
       session.ws = null;
       session.transport = null;
       session.detachedAt = Date.now();
-      this.presences.set(session.userId, { ...session.presence, status: 'offline' });
-      this.broadcastPresence(session.userId, this.presences.get(session.userId)).catch(() => {});
+      const presence = this.aggregateUserPresence(session.userId);
+      this.presences.set(session.userId, presence);
+      this.broadcastPresence(session.userId, presence).catch(() => {});
       logger.info('Gateway connection closed', { userId: session.userId, sessionId: session.id });
     }
+  }
+
+  clientType(properties = {}) {
+    const text = `${properties.$browser ?? ''} ${properties.$device ?? ''} ${properties.$os ?? ''}`.toLowerCase();
+    if (/android|iphone|ipad|mobile/.test(text)) return 'mobile';
+    if (/desktop|windows|mac|linux/.test(text)) return 'desktop';
+    return 'web';
+  }
+
+  aggregateUserPresence(userId) {
+    const ids = this.userSessions.get(String(userId));
+    const active = [...(ids ?? [])]
+      .map((id) => this.sessions.get(id))
+      .filter((session) => session?.ws?.readyState === 1)
+      .sort((a, b) => b.presenceUpdatedAt - a.presenceUpdatedAt);
+    if (!active.length) return { status: 'offline', activities: [], since: null, afk: false, client_status: {} };
+
+    const latest = active[0].presence;
+    const clientStatus = {};
+    for (const session of active) clientStatus[session.clientType] = session.presence.status;
+    const activities = [];
+    const seen = new Set();
+    for (const session of active) {
+      for (const activity of session.presence.activities) {
+        const key = `${activity.name ?? ''}:${activity.type ?? 0}:${activity.application_id ?? ''}`;
+        if (!seen.has(key)) { seen.add(key); activities.push(activity); }
+      }
+    }
+    return { ...latest, activities: activities.slice(0, 10), client_status: clientStatus };
   }
 
   normalizePresence(presence) {
     const status = ['online', 'idle', 'dnd', 'invisible', 'offline'].includes(presence?.status)
       ? presence.status : 'online';
+    const activities = Array.isArray(presence?.activities)
+      ? presence.activities.filter((activity) => activity && typeof activity === 'object' && !Array.isArray(activity)).slice(0, 10)
+      : [];
     return {
       status,
-      activities: Array.isArray(presence?.activities) ? presence.activities.slice(0, 10) : [],
+      activities,
       since: Number.isFinite(presence?.since) ? presence.since : null,
       afk: Boolean(presence?.afk),
+    };
+  }
+
+  presencePayload(userId, presence) {
+    return {
+      user: { id: String(userId) },
+      status: presence.status,
+      activities: presence.activities ?? [],
+      since: presence.since ?? null,
+      afk: Boolean(presence.afk),
+      client_status: presence.client_status ?? { web: presence.status },
     };
   }
 
@@ -345,26 +405,23 @@ export class OpenCordGateway {
     const session = connection.session;
     if (!session) return;
     session.presence = this.normalizePresence(data);
-    this.presences.set(session.userId, session.presence);
-    void this.broadcastPresence(session.userId, session.presence);
+    session.presenceUpdatedAt = Date.now();
+    const presence = this.aggregateUserPresence(session.userId);
+    this.presences.set(session.userId, presence);
+    void this.broadcastPresence(session.userId, presence).catch((error) => {
+      logger.warn('Presence broadcast failed', { error: error.message, userId: session.userId });
+    });
   }
 
   async broadcastPresence(userId, presence) {
     const audience = await this.repository.getPresenceAudience(userId);
+    const payload = this.presencePayload(userId, presence);
     for (const visibleUserId of audience) {
       const targetSessions = this.userSessions.get(visibleUserId);
       if (!targetSessions) continue;
       for (const id of targetSessions) {
         const target = this.sessions.get(id);
-        if (!target) continue;
-        this.dispatch(target, 'PRESENCE_UPDATE', {
-          user: { id: String(userId) },
-          status: presence.status,
-          activities: presence.activities,
-          since: presence.since,
-          afk: presence.afk,
-          client_status: { web: presence.status },
-        });
+        if (target) this.dispatch(target, 'PRESENCE_UPDATE', payload);
       }
     }
   }
@@ -466,6 +523,51 @@ export class OpenCordGateway {
     this.pollTimer.unref?.();
     this.cleanupTimer = setInterval(() => this.cleanupExpiredSessions(), 10000);
     this.cleanupTimer.unref?.();
+    this.guildPollTimer = setInterval(() => void this.pollGuildMemberships(), 3000);
+    this.guildPollTimer.unref?.();
+  }
+
+  async pollGuildMemberships() {
+    if (this.guildPolling || typeof this.repository.getGuildIds !== 'function') return;
+    this.guildPolling = true;
+    try {
+      const activeUsers = new Set([...this.sessions.values()].filter((s) => s.ws?.readyState === 1).map((s) => s.userId));
+      for (const userId of activeUsers) {
+        const sessionIds = this.userSessions.get(userId);
+        if (!sessionIds?.size) continue;
+        const currentIds = new Set((await this.repository.getGuildIds(userId)).map(String));
+        const representative = this.sessions.get([...sessionIds][0]);
+        if (!representative) continue;
+        const previousIds = representative.guildIds ?? new Set();
+        const added = [...currentIds].filter((id) => !previousIds.has(id));
+        const removed = [...previousIds].filter((id) => !currentIds.has(id));
+        if (added.length && typeof this.repository.getReadyData === 'function') {
+          const ready = await this.repository.getReadyData(userId);
+          for (const guild of ready.guilds.filter((item) => added.includes(String(item.id)))) {
+            for (const sessionId of sessionIds) {
+              const target = this.sessions.get(sessionId);
+              if (target) {
+                this.dispatch(target, 'GUILD_CREATE', guild);
+                target.guildIds.add(String(guild.id));
+              }
+            }
+          }
+        }
+        for (const guildId of removed) {
+          for (const sessionId of sessionIds) {
+            const target = this.sessions.get(sessionId);
+            if (target) {
+              this.dispatch(target, 'GUILD_DELETE', { id: guildId, unavailable: false });
+              target.guildIds.delete(guildId);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      logger.warn('Guild membership polling failed', { error: error.message });
+    } finally {
+      this.guildPolling = false;
+    }
   }
 
   cleanupExpiredSessions() {
@@ -481,6 +583,7 @@ export class OpenCordGateway {
   stop() {
     clearInterval(this.pollTimer);
     clearInterval(this.cleanupTimer);
+    clearInterval(this.guildPollTimer);
     for (const session of this.sessions.values()) {
       if (session.ws?.readyState === 1) session.ws.close(1001, 'Gateway shutting down');
     }

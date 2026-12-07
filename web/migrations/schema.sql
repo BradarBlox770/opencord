@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS relationships (
   user_id BIGINT UNSIGNED NOT NULL,
   target_id BIGINT UNSIGNED NOT NULL,
   type TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  nickname VARCHAR(32) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (user_id, target_id),
   KEY idx_relationship_target (target_id, user_id)

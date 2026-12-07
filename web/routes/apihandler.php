@@ -344,6 +344,7 @@ return static function (router $router): void {
             'default_message_notifications' => 0,
             'explicit_content_filter' => 0,
             'roles' => \opencord\Community::roles((string)$guild->id),
+            'channels' => $defaultChannel ? [DiscordSerializer::channel($defaultChannel)] : [],
             'emojis' => [],
             'stickers' => [],
             'mfa_level' => 0,

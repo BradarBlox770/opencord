@@ -225,7 +225,7 @@ export class OpenCordDatabase {
     }
 
     const [relationshipRows] = await this.pool.execute(
-      `SELECT r.type, r.target_id AS relationship_id, u.* FROM relationships AS r
+      `SELECT r.type, r.nickname, r.target_id AS relationship_id, u.* FROM relationships AS r
        INNER JOIN users AS u ON u.id = r.target_id
        WHERE r.user_id = ? ORDER BY u.username ASC`,
       [userId],
@@ -297,10 +297,19 @@ export class OpenCordDatabase {
       relationships: relationshipRows.map((relationship) => ({
         id: String(relationship.relationship_id),
         type: Number(relationship.type),
+        nickname: relationship.nickname ?? null,
         user: publicUser(relationship),
       })),
       userSettings,
     };
+  }
+
+  async getGuildIds(userId) {
+    const [rows] = await this.pool.execute(
+      'SELECT guild_id FROM guild_members WHERE user_id = ? ORDER BY guild_id ASC',
+      [userId],
+    );
+    return rows.map((row) => String(row.guild_id));
   }
 
   async isGuildMember(userId, guildId) {

@@ -21,7 +21,7 @@ OpenCord is a local-first PHP/MariaDB private-host backend foundation paired wit
 
 1. Create a MariaDB database and user.
 2. For a new database, import `migrations/schema.sql`.
-3. For a database created with an earlier OpenCord version, import the migrations in order: `migrations/002_chat_features.sql`, then `migrations/003_community_features.sql`. The third migration adds profile metadata, guild metadata, roles, role assignments, invites, bans, and channel permission overwrites.
+3. For a database created with an earlier OpenCord version, import the migrations in order: `migrations/002_chat_features.sql`, `migrations/003_community_features.sql`, then `migrations/004_relationship_nicknames.sql`. The third migration adds profile metadata, guild metadata, roles, role assignments, invites, bans, and channel permission overwrites. The fourth adds per-relationship nicknames.
 4. Run `composer install` if dependencies are not already present.
 5. Copy `.env.example` to `.env`.
 6. Set `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, and a long random `APP_KEY`.
@@ -45,7 +45,7 @@ The current implementation covers the following core routes:
 - Authentication: `POST /api/v9/auth/login`, `POST /api/v9/auth/register`, `POST /api/v9/auth/logout`.
 - Account: `GET /api/v9/users/@me`, `PATCH /api/v9/users/@me`, `POST /api/v9/users/@me/delete`.
 - Account settings: `GET` and `PATCH /api/v9/users/@me/settings`.
-- Relationships: `GET /api/v9/users/@me/relationships`, `PUT`, `PATCH`, and `DELETE /api/v9/users/@me/relationships/{user_id}`, plus `POST /api/v9/users/@me/relationships`. Relationship states include friend, blocked, incoming request, and outgoing request.
+- Relationships: `GET /api/v9/users/@me/relationships`, `PUT`, `PATCH`, and `DELETE /api/v9/users/@me/relationships/{user_id}`, `DELETE /api/v9/users/@me/relationships` for clearing incoming requests, plus `POST /api/v9/users/@me/relationships`. Friend requests accept the original client's `username`/`discriminator` payload as well as a numeric user ID. Relationship states include friend, blocked, incoming request, and outgoing request; relationship nicknames are persisted.
 - Profiles and user discovery: `GET /api/v9/users/{user_id}`, `GET /api/v9/users/{user_id}/profile`, `GET/PATCH /api/v9/users/@me/profile`, and `GET /api/v9/users/search`. Account editing supports display name, username, bio, pronouns, accent color, avatar, and banner. Image data URIs are validated and stored locally (8 MB per image).
 - Guilds and communities: `GET /api/v9/users/@me/guilds`, `POST /api/v9/guilds`, `GET`/`PATCH /api/v9/guilds/{guild_id}`, `GET /api/v9/guilds/{guild_id}/preview`, both owner deletion routes, and `DELETE /api/v9/users/@me/guilds/{guild_id}`. Guild settings include name, description, icon, locale, verification level, notifications, and content filter.
 - Members and moderation: `GET /api/v9/guilds/{guild_id}/members`, `GET /api/v9/guilds/{guild_id}/members/search`, member lookup/update/kick routes, plus guild ban list/add/remove routes. Member results include nicknames and role IDs.
@@ -61,7 +61,7 @@ This is not full Discord API compatibility. The routes above cover a practical s
 
 ## Gateway and real-time events
 
-The client is configured to connect to the separate Node.js Gateway. Configure `GATEWAY_URL` in `.env` to the Gateway's public URL (for example `ws://127.0.0.1:3001/gateway` for local development), then run the service described in `../gateway/README.md`. The Gateway implements HELLO/IDENTIFY/READY, heartbeat, RESUME, presence propagation, guild member chunks, and polling-based `MESSAGE_CREATE`, `MESSAGE_UPDATE`, and `MESSAGE_DELETE` dispatches. The PHP backend and Gateway must share the same database. Voice/RTC and many other Gateway event families are not implemented.
+The client is configured to connect to the separate Node.js Gateway. Configure `GATEWAY_URL` in `.env` to the Gateway's public URL (for example `ws://127.0.0.1:3001/gateway` for local development), then run the service described in `../gateway/README.md`. The Gateway implements HELLO/IDENTIFY/READY, heartbeat, RESUME, presence propagation (including activities from Presence Update payloads), friend-presence catch-up on login, multi-device status aggregation, guild membership polling with `GUILD_CREATE`/`GUILD_DELETE`, guild member chunks, and polling-based `MESSAGE_CREATE`, `MESSAGE_UPDATE`, and `MESSAGE_DELETE` dispatches. The PHP backend and Gateway must share the same database. Voice/RTC, the local desktop RPC-over-IPC server, Activity subscription/join metadata endpoints, and many other Gateway event families are not implemented as complete subsystems.
 
 ## Storage and cryptographic keys
 
@@ -70,3 +70,18 @@ S3 environment variables are provided for a future object-storage integration. N
 ## Route organization
 
 HTTP endpoint handlers are in `routes/`. Reusable services and infrastructure are in `classes/opencord/`. Database setup is in `migrations/`.
+
+
+## API diagnostics
+
+OpenCord includes an early-loading client-side API tracer for diagnosing missing or incomplete endpoints in the original web client.
+
+- It instruments `fetch` and `XMLHttpRequest` requests under `/api/`.
+- It records method, path, query parameters, JSON/form parameters, HTTP status, duration, and a short response/error summary.
+- HTTP 404 responses are marked `API_NOT_FOUND`; other 4xx/5xx responses are marked `API_ERROR`.
+- Empty response bodies and empty friends/server collections are highlighted as warnings.
+- A floating **OpenCord API Trace** panel appears in the lower-right corner. Logs are retained in browser local storage (up to 120 entries) and can be copied or cleared.
+- Sensitive fields such as authorization, tokens, passwords, email, cookies, sessions, secrets, and MFA codes are redacted before logging.
+- Unknown API routes are also written to the PHP error log with method, path, and sanitized query parameters.
+
+Set `API_DEBUG=false` in `.env` to disable the tracer. The tracer only observes requests; it does not change the original Discord client payloads or silently implement missing APIs.

@@ -5,13 +5,13 @@ OpenCord is a Discord-compatible private-host project built around the supplied 
 ## Project layout
 
 - `web/`: PHP 8.2 backend, original web client, API routes, migrations, and local media storage.
-- `gateway/`: Node.js Gateway service for sessions, presence, guild/member bootstrap, resume, and real-time message dispatches.
+- `gateway/`: Node.js Gateway service for sessions, presence, guild/member bootstrap, resume, presence/activity propagation, friend-presence catch-up, multi-device presence, guild membership synchronization, and real-time message dispatches.
 
 ## Current backend coverage
 
-The backend includes authentication and account editing, friend requests and blocks, user profiles and image uploads, guild creation/settings, channel management, member lookup and nicknames, roles and role assignments, channel permission overwrites, invites, bans, and one-to-one/group DMs. See `web/README.md` for the route list and installation steps.
+The backend includes authentication and account editing, friend requests and blocks (including username/discriminator requests), user profiles and image uploads, guild creation/settings, channel management, member lookup and nicknames, roles and role assignments, channel permission overwrites, invites, bans, and one-to-one/group DMs. See `web/README.md` for the route list and installation steps.
 
-This is an expanding compatibility implementation, not a complete replacement for every Discord API. Voice/RTC, billing, application commands/interactions, threads, reactions, all upload types, and the full set of real-time guild mutation events remain outside the current supported scope.
+This is an expanding compatibility implementation, not a complete replacement for every Discord API. The public Discord Gateway and RPC documentation do not describe all private Web-client routes. OpenCord implements documented and bundle-verifiable behavior where the request/response contract is known; private endpoints with unknown semantics are intentionally not guessed. Voice/RTC, the local RPC-over-IPC server, Activity subscription/join metadata endpoints, billing, application commands/interactions, threads, reactions, all upload types, and several real-time event families remain outside the current supported scope.
 
 ## Setup
 
