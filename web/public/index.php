@@ -58,7 +58,22 @@ if (preg_match('#^/(avatars|banners|icons)/([0-9]{1,20})/([a-f0-9]{32})\.(png|jp
 }
 
 if (str_starts_with($requestPath, '/assets/')) {
-    $relativePath = rawurldecode(substr($requestPath, 8));
+    $relativePath = rawurldecode(substr($requestPath, strlen('/assets/')));
+
+    // Validate the decoded path before creating lock files or writing downloaded
+    // assets. The later serving block also checks realpath containment, but that
+    // check must not be the first filesystem boundary.
+    if (
+        $relativePath === '' ||
+        str_contains($relativePath, "\0") ||
+        str_contains($relativePath, '\\') ||
+        preg_match('#(?:^|/)\\.{1,2}(?:/|$)#', $relativePath) === 1 ||
+        preg_match('#^[A-Za-z0-9._/-]+$#D', $relativePath) !== 1 ||
+        str_contains($relativePath, '//')
+    ) {
+        http_response_code(404);
+        exit;
+    }
 
     $assetRoot = $projectRoot . '/assets';
     $assetPath = $assetRoot . '/' . $relativePath;
