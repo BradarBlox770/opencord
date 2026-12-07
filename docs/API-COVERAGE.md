@@ -2,7 +2,7 @@
 
 Generated from the current PHP route registrations. This is a route-level inventory, not a claim of complete Discord parity. A route is only considered functionally complete after request validation, authorization, persistence, response shape, and real-time side effects have been verified.
 
-**Registered PHP routes: 208.**
+**Registered PHP routes: 209.**
 
 ## Client-contract verification
 
@@ -31,6 +31,7 @@ The supplied client snapshot was inspected, including the main web bundle and fa
 - `DELETE /api/v9/guilds/{guild_id}/members/@me`
 - `GET /api/v9/users/@me/scheduled-events`
 - `GET /api/v9/guilds/{guild_id}/voice-states/{user_id}`
+- `PATCH /api/v9/guilds/{guild_id}/members/@me` for the current user's guild nickname
 - `PATCH /api/v9/guilds/{guild_id}/channels` for bulk reordering
 
 The original client also contains attachment upload negotiation and additional Gateway opcodes. Those are tracked as gaps below, not falsely marked complete.
