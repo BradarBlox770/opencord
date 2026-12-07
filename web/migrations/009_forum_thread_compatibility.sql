@@ -1,6 +1,9 @@
 USE opencord;
 
 -- Forum / media channel tag metadata and thread-applied tags.
+ALTER TABLE message_attachments
+  ADD COLUMN IF NOT EXISTS object_key VARCHAR(768) NULL;
+
 ALTER TABLE channels
   ADD COLUMN IF NOT EXISTS applied_tags_json LONGTEXT NULL,
   ADD COLUMN IF NOT EXISTS default_auto_archive_duration SMALLINT UNSIGNED NULL,
