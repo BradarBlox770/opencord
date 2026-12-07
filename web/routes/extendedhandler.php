@@ -975,6 +975,31 @@ return static function (router $router): void {
         $db->table('scheduled_event_users')->where('event_id', $row->id)->where('user_id', $user->id)->delete(); $queue($members($p['guild_id']), 'GUILD_SCHEDULED_EVENT_USER_REMOVE', ['guild_scheduled_event_id' => (string)$row->id, 'user_id' => (string)$user->id]); http_response_code(204); exit;
     });
 
+    $router->get('/api/v9/guilds/{guild_id}/voice-states/{user_id}', static function (array $p): void {
+        $user = authentication::requireUser();
+        Community::requireMembership((string)$p['guild_id'], $user);
+        global $db;
+        $state = $db->table('gateway_voice_states')->where('guild_id', $p['guild_id'])->where('user_id', $p['user_id'])->first();
+        if (!$state) response::notFound();
+        $targetMembership = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $p['user_id'])->first();
+        $targetMember = $targetMembership ? Community::member($targetMembership, (string)$p['guild_id']) : null;
+        response::json([
+            'guild_id' => (string)$state->guild_id,
+            'channel_id' => (string)$state->channel_id,
+            'user_id' => (string)$state->user_id,
+            'session_id' => (string)$state->session_id,
+            'deaf' => false,
+            'mute' => false,
+            'self_deaf' => (bool)$state->self_deaf,
+            'self_mute' => (bool)$state->self_mute,
+            'self_video' => (bool)$state->self_video,
+            'self_stream' => (bool)$state->self_stream,
+            'suppress' => false,
+            'request_to_speak_timestamp' => null,
+            'member' => $targetMember,
+        ]);
+    });
+
     // Emoji and sticker resources are guild-owned and permission-checked.
     $router->get('/api/v9/guilds/{guild_id}/emojis', static function (array $p) use ($membership): void {
         $user = authentication::requireUser(); $membership($p['guild_id'], $user); global $db; $rows = $db->table('guild_emojis')->where('guild_id', $p['guild_id'])->get(); $out = [];
@@ -1072,6 +1097,31 @@ return static function (router $router): void {
     $router->delete('/api/v9/users/@me/saved-messages/{channel_id}/{message_id}', static function (array $p): void {
         $user = authentication::requireUser(); global $db; $m = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $p['channel_id'])->first(); if (!$m) response::notFound(); $db->table('user_saved_messages')->where('user_id', $user->id)->where('message_id', $m->id)->delete(); http_response_code(204); exit;
     });
+    $router->get('/api/v9/users/@me/scheduled-events', static function (): void {
+        $user = authentication::requireUser();
+        global $db;
+        $rows = $db->table('scheduled_event_users')->where('user_id', $user->id)->orderBy('created_at', 'desc')->get();
+        $events = [];
+        foreach ($rows as $entry) {
+            $event = $db->table('scheduled_events')->where('id', $entry->event_id)->first();
+            if (!$event) continue;
+            $guild = $db->table('guilds')->where('id', $event->guild_id)->first();
+            $events[] = [
+                'guild_scheduled_event_id' => (string)$event->id,
+                'guild_id' => (string)$event->guild_id,
+                'guild_name' => $guild ? (string)$guild->name : null,
+                'name' => (string)$event->name,
+                'description' => $event->description,
+                'scheduled_start_time' => gmdate('Y-m-d\\TH:i:s.000\\Z', strtotime((string)$event->scheduled_start_time)),
+                'scheduled_end_time' => $event->scheduled_end_time ? gmdate('Y-m-d\\TH:i:s.000\\Z', strtotime((string)$event->scheduled_end_time)) : null,
+                'status' => (int)$event->status,
+                'entity_type' => (int)$event->entity_type,
+                'entity_id' => $event->entity_id === null ? null : (string)$event->entity_id,
+            ];
+        }
+        response::json($events);
+    });
+
     $router->get('/api/v9/users/@me/scheduled-messages', static function (): void {
         $user = authentication::requireUser(); global $db; $rows = $db->table('user_scheduled_messages')->where('user_id', $user->id)->orderBy('scheduled_at', 'asc')->get(); $out = [];
         foreach ($rows as $r) {
