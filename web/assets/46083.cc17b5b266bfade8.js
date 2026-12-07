@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[46083],{855310(c){c.exports={Mp:"animationContainer_NDcB5J",kL:"container_NDcB5J",bG:"svgBorder_NDcB5J",gd:"svgCopy_NDcB5J",q2:"shine_NDcB5J"}}}]);
+//# sourceMappingURL=46083.cc17b5b266bfade8.js.map

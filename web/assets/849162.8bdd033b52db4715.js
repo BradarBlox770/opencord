@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[849162],{35601(t){t.exports={kL:"container_VPwPw9",Qq:"text_VPwPw9",qS:"badge_VPwPw9",em:"tagText_VPwPw9"}}}]);
+//# sourceMappingURL=849162.8bdd033b52db4715.js.map

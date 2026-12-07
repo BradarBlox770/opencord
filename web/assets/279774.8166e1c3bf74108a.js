@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[279774],{88045(t){t.exports={C4:"primaryIcon_B3fG7k",eT:"footerContentContainer_B3fG7k",T$:"noBackButton_B3fG7k"}}}]);
+//# sourceMappingURL=279774.8166e1c3bf74108a.js.map

@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[515398],{970853(t,e,a){var d=a(582128),i=a(5180),r=a(17839),s=a(652215),u=a(714572),l=a(792996);a.d(e,{},{A:function(t){let e=d.useCallback(()=>{(0,r.A)({parentId:t.id,source:"favorites_add_to_category"})},[t.id]);return __OVERLAY__||!(0,i.ai)(t.getGuildId())||t.type!==s.rbe.GUILD_CATEGORY?null:{label:l.intl.string(u.default["1QJmIL"]),perform:e}}})}}]);
+//# sourceMappingURL=820f2b8c9ca1b6c4.js.map

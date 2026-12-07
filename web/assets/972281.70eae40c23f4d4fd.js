@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[972281],{13792(r){r.exports={Eq:"gradientOuterBorder_JXikcP",v9:"gradientInnerBorder_JXikcP",gd:"svgCopy_JXikcP"}}}]);
+//# sourceMappingURL=972281.70eae40c23f4d4fd.js.map

@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[394692],{828399(t){t.exports={xP:"giftButton_MoTl1p",Nq:"innerGiftButton_MoTl1p",_d:"buttonText_MoTl1p",ez:"giftIcon_MoTl1p"}}}]);
+//# sourceMappingURL=42ca4c97974592d9.js.map

@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[553627],{77462(i,s,e){i.exports={GI:"spine_g2fiji",E_:"systemMessageSpine_g2fiji",E:"cozy_g2fiji",kL:"container_g2fiji",og:"systemMessageContainer_g2fiji",kq:"topLine_g2fiji",UU:"name_g2fiji",lO:"cta_g2fiji "+e(736541)["body-sm/semibold"],sb:"bottomLine_g2fiji",vE:"timestamp_g2fiji"}}}]);
+//# sourceMappingURL=553627.7a7cc982a2141997.js.map

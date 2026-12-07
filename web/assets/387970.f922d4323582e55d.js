@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[387970],{975117(r){r.exports={Z:"badgeWrapper_gJFrOu"}},63517(r){r.exports={kL:"container_EvfO72",yv:"sparkleStarTopRight_EvfO72 sparkle_EvfO72",Rq:"sparkleStarRight_EvfO72 sparkle_EvfO72",xh:"sparkleStarBottomLeft_EvfO72 sparkle_EvfO72",cu:"containerColored_EvfO72"}}}]);
+//# sourceMappingURL=387970.f922d4323582e55d.js.map

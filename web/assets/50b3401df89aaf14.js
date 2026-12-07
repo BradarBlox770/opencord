@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[166495],{448290(e,i,n){var r=n(120747),t=n(427262);n.d(i,{},{A:function(e,i){return(0,r.A)({targetChannelId:i,mention:{display:`@${t.Ay.getUserTag(e,{decoration:"never"})}`,raw:`<@${e.id}>`}})},C:function(e,i){(0,r.G)(`@${t.Ay.getUserTag(e,{decoration:"never"})}`,`<@${e.id}>`,i)}})}}]);
+//# sourceMappingURL=50b3401df89aaf14.js.map

@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[362274],{205177(t,i,n){var r=n(792996);n.d(i,{},{$:function(t,i){return t.userPrice?.amount===0?r.intl.string(r.t.Oxqca4):null!=i?r.intl.formatToPlainString(r.t.Xp5WTn,{price:i}):r.intl.string(r.t.boqtTA)}})}}]);
+//# sourceMappingURL=7d63bc922af92936.js.map

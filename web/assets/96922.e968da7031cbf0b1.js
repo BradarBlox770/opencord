@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[96922],{894625(t){t.exports={kL:"container_0qTdvW",YL:"tooltip_0qTdvW",xQ:"tooltipPointer_0qTdvW",lE:"mention_0qTdvW",u1:"spinner_0qTdvW"}}}]);
+//# sourceMappingURL=96922.e968da7031cbf0b1.js.map

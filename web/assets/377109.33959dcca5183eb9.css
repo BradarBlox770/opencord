@@ -1,0 +1,4 @@
+.button_AMrbh3{box-sizing:border-box;color:var(--icon-subtle);cursor:pointer;height:24px;opacity:0;padding:var(--space-4);transition:color 50ms ease-in;width:24px}.button_AMrbh3:focus-visible,.button_AMrbh3:hover{color:var(--icon-strong);transition:color .15s ease-out}.button_AMrbh3.visible_AMrbh3,.button_AMrbh3:focus-visible{opacity:1}
+.itemIcon_Vi4xeN{align-items:center;display:flex;justify-content:center;pointer-events:none;position:absolute;z-index:1}.itemIcon_Vi4xeN.hasTooltip_Vi4xeN{pointer-events:auto}.applicationIcon_Vi4xeN{border-radius:6px;box-shadow:var(--shadow-high);position:relative}.applicationIcon_Vi4xeN>img{border-radius:inherit;height:inherit;width:inherit}.applicationIcon_Vi4xeN:after{border:1px solid var(--border-normal);border-radius:inherit;content:"";display:inline-block;inset:0;position:absolute}
+
+/*# sourceMappingURL=377109.33959dcca5183eb9.css.map*/

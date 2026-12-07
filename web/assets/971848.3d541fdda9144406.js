@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[971848],{417979(e,r,v){e.exports={yt:"streamPreviewWrapper_1v6-1l",Rh:"streamPreview_1v6-1l "+v(489387).popover,WG:"streamHeader_1v6-1l",lK:"streamHeaderIcon_1v6-1l",i1:"previewContainer_1v6-1l",xD:"previewHover_1v6-1l",GE:"previewContainerUserActivity_1v6-1l previewContainer_1v6-1l",oz:"previewImage_1v6-1l",rf:"body_1v6-1l",JN:"bodyUserActivity_1v6-1l",lx:"activityActions_1v6-1l",PP:"protip_1v6-1l",ON:"white_1v6-1l"}}}]);
+//# sourceMappingURL=971848.3d541fdda9144406.js.map

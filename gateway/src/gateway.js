@@ -227,9 +227,20 @@ export class OpenCordGateway {
       private_channels: ready.privateChannels,
       relationships: ready.relationships,
       user_settings: ready.userSettings,
+      experiments: [],
+      guild_experiments: [],
+      apex_experiments: {
+          assignments: {
+            1: {},
+            2: {},
+          },
+      },
       notification_settings: { flags: 0 },
       read_state: { entries: [], partial: false },
-      user_guild_settings: [],
+      user_guild_settings: {
+          entries: [],
+          partial: false,
+      },
       guild_join_requests: [],
       connected_accounts: [],
       country_code: 'US',
@@ -447,7 +458,6 @@ export class OpenCordGateway {
   }
 
   async start() {
-    // Prime the snapshot so messages created before startup are not replayed as new.
     const rows = await this.repository.getMessageSnapshot(this.settings.messageSnapshotLimit);
     this.messageSnapshot = new Map(rows.map((row) => [row.id, row]));
     if (rows.length) this.maxKnownMessageId = BigInt(rows[rows.length - 1].id);

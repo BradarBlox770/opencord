@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[464838],{866660(s){s.exports={A:"outer_xhpPJp",j:"flash_xhpPJp"}},771800(s){s.exports={HZ:"safetyBanner_nOu8a3",Uo:"buttons_nOu8a3",Be:"shieldAndHeading_nOu8a3",b:"closeButton_nOu8a3"}}}]);
+//# sourceMappingURL=464838.05aae9283a72213a.js.map

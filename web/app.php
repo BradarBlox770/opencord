@@ -29,6 +29,23 @@ if ($html === false) {
 $hostEscaped = htmlspecialchars($host, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $html = str_replace('__OPENCORD_HOST__', $hostEscaped, $html);
 
+
+// The downloaded client snapshot was built for Discord's HTTPS production site.
+// Adapt its protocol settings to the actual local host so HTTP development works.
+$html = preg_replace('/("API_PROTOCOL"\s*:\s*)"https:"/', '$1"' . $apiProtocol . '"', $html, 1) ?? $html;
+$gatewayUrl = (string)oc_env('GATEWAY_URL', $gatewayProtocol . $host . '/gateway');
+$gatewayUrlJson = json_encode($gatewayUrl, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+if ($gatewayUrlJson === false) {
+    http_response_code(500);
+    exit('Invalid Gateway URL configuration.');
+}
+$html = preg_replace_callback(
+    '/("GATEWAY_ENDPOINT"\s*:\s*)"[^"]*"/',
+    static fn (array $match): string => $match[1] . $gatewayUrlJson,
+    $html,
+    1
+) ?? $html;
+
 // The downloaded client snapshot was built for Discord's HTTPS production site.
 // Adapt its protocol settings to the actual local host so HTTP development works.
 $html = preg_replace('/("API_PROTOCOL"\s*:\s*)"https:"/', '$1"' . $apiProtocol . '"', $html, 1) ?? $html;
