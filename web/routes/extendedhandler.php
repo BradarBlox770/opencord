@@ -143,6 +143,51 @@ return static function (router $router): void {
         else $db->table('channel_read_states')->insert(['user_id' => $user->id, 'channel_id' => $channel->id] + $data);
         response::json(['token' => $messageId, 'last_message_id' => $messageId]);
     });
+    $router->get('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $state = $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->first();
+        response::json($state ? [
+            'channel_id' => (string)$channel->id,
+            'last_message_id' => $state->last_message_id === null ? null : (string)$state->last_message_id,
+            'mention_count' => (int)$state->mention_count,
+            'last_pin_timestamp' => $state->last_pin_timestamp ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$state->last_pin_timestamp)) : null,
+        ] : ['channel_id' => (string)$channel->id, 'last_message_id' => null, 'mention_count' => 0, 'last_pin_timestamp' => null]);
+    });
+    $router->patch('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        $body = response::body();
+        $messageId = isset($body['message_id']) ? (string)$body['message_id'] : null;
+        global $db;
+        if ($messageId !== null && !$db->table('messages')->where('id', $messageId)->where('channel_id', $channel->id)->first()) response::notFound();
+        $existing = $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->first();
+        $data = ['last_message_id' => $messageId, 'mention_count' => 0];
+        if ($existing) $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update($data);
+        else $db->table('channel_read_states')->insert(['user_id' => $user->id, 'channel_id' => $channel->id] + $data);
+        response::json(['token' => $messageId, 'last_message_id' => $messageId]);
+    });
+    $router->delete('/api/v9/channels/{channel_id}/messages/ack', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->delete();
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/users/@me/mentions', static function (): void {
+        $user = authentication::requireUser();
+        global $db;
+        $rows = $db->table('message_mentions')->where('mentioned_user_id', $user->id)->get();
+        foreach ($rows as $row) {
+            if (!$db->table('user_mention_dismissals')->where('user_id', $user->id)->where('message_id', $row->message_id)->first()) {
+                $db->table('user_mention_dismissals')->insert(['user_id' => $user->id, 'message_id' => $row->message_id]);
+            }
+        }
+        http_response_code(204); exit;
+    });
+
     $router->post('/api/v9/channels/{channel_id}/messages/{message_id}/ack', static function (array $p): void {
         $user = authentication::requireUser(); global $db;
         $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
@@ -930,6 +975,24 @@ return static function (router $router): void {
     });
 
     // Poll voting endpoints use message-poll records and enforce per-poll selection rules.
+    $router->get('/api/v9/channels/{channel_id}/polls/{message_id}/answers/@me', static function (array $p): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $poll = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if (!$poll) response::notFound();
+        $answers = json_decode((string)$poll->answers_json, true) ?: [];
+        $validIds = array_map(static fn ($answer): int => (int)($answer['answer_id'] ?? 0), $answers);
+        $votes = $db->table('message_poll_votes')->where('message_id', $message->id)->where('user_id', $user->id)->get();
+        $answerIds = [];
+        foreach ($votes as $vote) {
+            $answerId = (int)$vote->answer_id;
+            if (in_array($answerId, $validIds, true)) $answerIds[] = $answerId;
+        }
+        response::json(['answer_ids' => array_values(array_unique($answerIds))]);
+    });
     $router->get('/api/v9/channels/{channel_id}/polls/{message_id}/answers/{answer_id}', static function (array $p): void {
         $user = authentication::requireUser(); DiscordSerializer::requireChannel($p['channel_id'], $user); global $db; $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll) response::notFound();
         $answers = json_decode((string)$poll->answers_json, true) ?: []; $valid = false; foreach ($answers as $a) if ((int)($a['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true; if (!$valid) response::notFound();
@@ -938,15 +1001,38 @@ return static function (router $router): void {
         response::json(['users' => $out, 'answer_id' => (int)$p['answer_id'], 'count' => (int)$db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('answer_id', $p['answer_id'])->count()]);
     });
     $router->put('/api/v9/channels/{channel_id}/polls/{message_id}/answers/{answer_id}', static function (array $p): void {
-        $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); global $db;
-        $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll || (string)$poll->expires_at !== '' && $poll->expires_at !== null && strtotime((string)$poll->expires_at) < time()) response::notFound();
-        $answers = json_decode((string)$poll->answers_json, true) ?: []; $valid = false; foreach ($answers as $a) if ((int)($a['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true; if (!$valid) response::notFound();
-        if (!(bool)$poll->allow_multiselect) $db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('user_id', $user->id)->delete();
-        $db->table('message_poll_votes')->insert(['message_id' => $p['message_id'], 'answer_id' => $p['answer_id'], 'user_id' => $user->id]);
-        response::json(['answer_id' => (int)$p['answer_id'], 'count' => (int)$db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('answer_id', $p['answer_id'])->count(), 'me_voted' => true]);
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $poll = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if (!$poll || ($poll->expires_at !== null && strtotime((string)$poll->expires_at) < time())) response::notFound();
+        $answers = json_decode((string)$poll->answers_json, true) ?: [];
+        $valid = false;
+        foreach ($answers as $answer) if ((int)($answer['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true;
+        if (!$valid) response::notFound();
+        $existing = $db->table('message_poll_votes')->where('message_id', $message->id)->where('answer_id', $p['answer_id'])->where('user_id', $user->id)->first();
+        if (!$existing) {
+            if (!(bool)$poll->allow_multiselect) {
+                $db->table('message_poll_votes')->where('message_id', $message->id)->where('user_id', $user->id)->delete();
+            }
+            $db->table('message_poll_votes')->insert(['message_id' => $message->id, 'answer_id' => $p['answer_id'], 'user_id' => $user->id]);
+        }
+        response::json([
+            'answer_id' => (int)$p['answer_id'],
+            'count' => (int)$db->table('message_poll_votes')->where('message_id', $message->id)->where('answer_id', $p['answer_id'])->count(),
+            'me_voted' => true,
+        ]);
     });
     $router->delete('/api/v9/channels/{channel_id}/polls/{message_id}/answers/@me', static function (array $p): void {
-        $user = authentication::requireUser(); DiscordSerializer::requireChannel($p['channel_id'], $user); global $db; $db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('user_id', $user->id)->delete(); http_response_code(204); exit;
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $db->table('message_poll_votes')->where('message_id', $message->id)->where('user_id', $user->id)->delete();
+        http_response_code(204); exit;
     });
     $router->post('/api/v9/channels/{channel_id}/polls/{message_id}/expire', static function (array $p): void {
         $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); if ($channel->guild_id !== null) { $m = Community::requireMembership((string)$channel->guild_id, $user)[1]; Community::requirePermission($m, 32); } global $db; $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll) response::notFound(); $db->table('message_polls')->where('message_id', $p['message_id'])->update(['expires_at' => date('Y-m-d H:i:s')]); response::json(['message_id' => (string)$p['message_id']]);
