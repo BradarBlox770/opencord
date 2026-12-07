@@ -290,35 +290,32 @@ final class DiscordSerializer
     public static function effectiveChannelPermissions(object $channel, object $user): int
     {
         global $db;
-        if ($channel->guild_id === null) {
-            return 0;
-        }
+        if ($channel->guild_id === null) return 0;
         $membership = $db->table('guild_members')
             ->where('guild_id', $channel->guild_id)
             ->where('user_id', $user->id)
             ->first();
-        if (!$membership) {
-            return 0;
-        }
+        if (!$membership) return 0;
         $permissions = Community::memberPermissions((string)$channel->guild_id, $membership);
-        if (Community::hasPermission($membership, 8) || ($permissions & 8) === 8) {
-            return $permissions;
-        }
+        if (Community::hasPermission($membership, 8) || ($permissions & 8) === 8) return $permissions;
 
+        // Threads inherit the parent channel's permission overwrites.
+        $permissionChannel = $channel;
+        if (!empty($channel->parent_id)) {
+            $parent = $db->table('channels')->where('id', $channel->parent_id)->where('guild_id', $channel->guild_id)->first();
+            if ($parent) $permissionChannel = $parent;
+        }
         $roleRows = $db->table('guild_member_roles')
             ->where('guild_id', $channel->guild_id)
             ->where('user_id', $user->id)
             ->get();
         $roleIds = [(string)$channel->guild_id];
-        foreach ($roleRows as $roleRow) {
-            $roleIds[] = (string)$roleRow->role_id;
-        }
-
+        foreach ($roleRows as $roleRow) $roleIds[] = (string)$roleRow->role_id;
         $allow = 0;
         $deny = 0;
         foreach (array_unique($roleIds) as $roleId) {
             $overwrite = $db->table('channel_permission_overwrites')
-                ->where('channel_id', $channel->id)
+                ->where('channel_id', $permissionChannel->id)
                 ->where('target_id', $roleId)
                 ->where('target_type', 0)
                 ->first();
@@ -328,9 +325,8 @@ final class DiscordSerializer
             }
         }
         $permissions = ($permissions | $allow) & ~$deny;
-
         $memberOverwrite = $db->table('channel_permission_overwrites')
-            ->where('channel_id', $channel->id)
+            ->where('channel_id', $permissionChannel->id)
             ->where('target_id', $user->id)
             ->where('target_type', 1)
             ->first();
@@ -348,8 +344,13 @@ final class DiscordSerializer
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            if (!$membership) {
-                return false;
+            if (!$membership) return false;
+            if (!empty($channel->parent_id) && (int)$channel->type === 12) {
+                $threadMember = $db->table('thread_members')
+                    ->where('channel_id', $channel->id)
+                    ->where('user_id', $user->id)
+                    ->first();
+                if (!$threadMember && !Community::hasPermission($membership, 17179869184)) return false;
             }
             $permissions = self::effectiveChannelPermissions($channel, $user);
             return ($permissions & 1024) === 1024 || ($permissions & 8) === 8;
@@ -363,14 +364,11 @@ final class DiscordSerializer
 
     public static function canSendMessage(object $channel, object $user): bool
     {
-        if ($channel->guild_id === null) {
-            return self::canAccessChannel($channel, $user);
-        }
-        if (!self::canAccessChannel($channel, $user)) {
-            return false;
-        }
+        if ($channel->guild_id === null) return self::canAccessChannel($channel, $user);
+        if (!self::canAccessChannel($channel, $user)) return false;
         $permissions = self::effectiveChannelPermissions($channel, $user);
-        return ($permissions & 2048) === 2048 || ($permissions & 8) === 8;
+        $required = !empty($channel->parent_id) ? 274877906944 : 2048;
+        return ($permissions & $required) === $required || ($permissions & 8) === 8;
     }
 
     public static function requireChannel(string $channelId, object $user): object
