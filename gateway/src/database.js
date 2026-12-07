@@ -206,6 +206,36 @@ export class OpenCordDatabase {
     return rows[0] ?? null;
   }
 
+  async getRelationships(userId) {
+    const [rows] = await this.pool.execute(
+      `SELECT rel.type, rel.nickname, rel.relationship_id, u.*
+       FROM (
+         SELECT r.type, r.nickname, r.target_id AS relationship_id
+         FROM relationships AS r
+         WHERE r.user_id = ?
+         UNION ALL
+         SELECT CASE r.type WHEN 4 THEN 3 WHEN 3 THEN 4 ELSE 1 END AS type,
+                NULL AS nickname, r.user_id AS relationship_id
+         FROM relationships AS r
+         WHERE r.target_id = ? AND r.type IN (1, 3, 4)
+           AND NOT EXISTS (
+             SELECT 1 FROM relationships AS own
+             WHERE own.user_id = ? AND own.target_id = r.user_id
+           )
+       ) AS rel
+       INNER JOIN users AS u ON u.id = rel.relationship_id
+       WHERE u.disabled = 0
+       ORDER BY u.username ASC`,
+      [userId, userId, userId],
+    );
+    return rows.map((relationship) => ({
+      id: String(relationship.relationship_id),
+      type: Number(relationship.type),
+      nickname: relationship.nickname ?? null,
+      user: publicUser(relationship),
+    }));
+  }
+
   async getReadyData(userId) {
     // Repair owner memberships created by older imports. Without this row the
     // REST guild list and Gateway READY can disagree, making owned servers vanish.
@@ -254,26 +284,7 @@ export class OpenCordDatabase {
       privateChannels.push(serializeChannel(channel, recipientRows.map(publicUser)));
     }
 
-    const [relationshipRows] = await this.pool.execute(
-      `SELECT rel.type, rel.nickname, rel.relationship_id, u.*
-       FROM (
-         SELECT r.type, r.nickname, r.target_id AS relationship_id
-         FROM relationships AS r WHERE r.user_id = ?
-         UNION ALL
-         SELECT CASE r.type WHEN 4 THEN 3 WHEN 3 THEN 4 ELSE 1 END AS type,
-                NULL AS nickname, r.user_id AS relationship_id
-         FROM relationships AS r
-         WHERE r.target_id = ? AND r.type IN (1, 3, 4)
-           AND NOT EXISTS (
-             SELECT 1 FROM relationships AS own
-             WHERE own.user_id = ? AND own.target_id = r.user_id
-           )
-       ) AS rel
-       INNER JOIN users AS u ON u.id = rel.relationship_id
-       WHERE u.disabled = 0
-       ORDER BY u.username ASC`,
-      [userId, userId, userId],
-    );
+    const relationships = await this.getRelationships(userId);
 
     const [settingsRows] = await this.pool.execute(
       'SELECT settings_json FROM user_settings WHERE user_id = ? LIMIT 1',
@@ -360,12 +371,7 @@ export class OpenCordDatabase {
       user: fullUser(user),
       guilds,
       privateChannels,
-      relationships: relationshipRows.map((relationship) => ({
-        id: String(relationship.relationship_id),
-        type: Number(relationship.type),
-        nickname: relationship.nickname ?? null,
-        user: publicUser(relationship),
-      })),
+      relationships,
       userSettings,
       userGuildSettings,
       readState,
