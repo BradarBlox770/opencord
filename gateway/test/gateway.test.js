@@ -357,3 +357,34 @@ test('REQUEST_GUILD_MEMBERS forwards user filters and includes requested online 
   assert.deepEqual(chunk.d.not_found, ['101']);
   assert.deepEqual(chunk.d.presences.map((presence) => presence.status), ['online']);
 });
+
+
+test('Gateway emits MESSAGE_UPDATE when attachment or embed metadata changes', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY_SUPPLEMENTAL');
+
+  fixture.repository.messages.push({
+    id: '801', channel_id: '300', guild_id: '200', author_id: '100',
+    content: 'metadata test', pinned: false,
+    created_at: new Date('2026-12-07T12:00:00.000Z'), edited_at: null,
+    author_username: 'tester', author_global_name: 'Tester', author_avatar: null,
+    attachments: [], embeds: [], components: [], sticker_items: [], mentions: [],
+    mention_roles: [], mention_everyone: false, poll: null, flags: 0, message_type: 0,
+  });
+  await fixture.gateway.pollMessages();
+  await waitForPacket(socket, (packet) => packet.t === 'MESSAGE_CREATE' && packet.d.id === '801');
+
+  fixture.repository.messages[0].attachments = [{
+    id: '901', filename: 'image.png', size: 1234,
+    url: 'https://media.example.invalid/image.png', proxy_url: 'https://media.example.invalid/image.png',
+  }];
+  fixture.repository.messages[0].embeds = [{ title: 'Attachment metadata changed' }];
+  await fixture.gateway.pollMessages();
+  const update = await waitForPacket(socket, (packet) => packet.t === 'MESSAGE_UPDATE' && packet.d.id === '801');
+  assert.equal(update.d.attachments[0].id, '901');
+  assert.equal(update.d.embeds[0].title, 'Attachment metadata changed');
+});
