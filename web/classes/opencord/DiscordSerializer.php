@@ -84,6 +84,14 @@ final class DiscordSerializer
             $result['default_tag_setting'] = (string)($channel->default_tag_setting ?? 'match_some');
         }
 
+        if (in_array((int)$channel->type, [2, 13], true)) {
+            $result['bitrate'] = $channel->bitrate === null ? null : (int)$channel->bitrate;
+            $result['user_limit'] = (int)($channel->user_limit ?? 0);
+            $result['rtc_region'] = $channel->rtc_region ?? null;
+            $result['video_quality_mode'] = $channel->video_quality_mode === null ? null : (int)$channel->video_quality_mode;
+            $result['status'] = $channel->voice_status ?? null;
+        }
+
         if (isset($channel->parent_id) && $channel->parent_id !== null) {
             $result['thread_metadata'] = [
                 'archived' => (bool)($channel->archived ?? false),
