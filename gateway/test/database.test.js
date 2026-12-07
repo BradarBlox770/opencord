@@ -7,7 +7,15 @@ class QueryPool {
 
   async execute(sql, params) {
     this.calls.push({ sql, params });
-    if (sql.includes('SELECT u.*, gm.joined_at')) {\n      return [[{ id: '101', username: 'friend', global_name: 'Friend', avatar: null, flags: 0, public_flags: 0, joined_at: '2026-01-01 00:00:00', nick: null, communication_disabled_until: null }]];\n    }\n    if (sql.includes('SELECT user_id, role_id FROM guild_member_roles')) return [[]];\n    if (sql.includes('SELECT rel.type')) {
+    if (sql.includes('SELECT u.*, gm.joined_at')) {
+      return [[{
+        id: '101', username: 'friend', global_name: 'Friend', avatar: null,
+        flags: 0, public_flags: 0, joined_at: '2026-01-01 00:00:00',
+        nick: null, communication_disabled_until: null,
+      }]];
+    }
+    if (sql.includes('SELECT user_id, role_id FROM guild_member_roles')) return [[]];
+    if (sql.includes('SELECT rel.type')) {
       return [[
         { type: 1, nickname: 'Friend', relationship_id: '101', id: '101', username: 'friend', global_name: 'Friend', avatar: null, flags: 0, public_flags: 0 },
         { type: 3, nickname: null, relationship_id: '102', id: '102', username: 'incoming', global_name: null, avatar: null, flags: 0, public_flags: 0 },
