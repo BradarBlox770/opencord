@@ -616,12 +616,44 @@ return static function (router $router): void {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $guild = $db->table('guilds')->where('id', $params['guild_id'])->first();
-        if (!$guild) {
-            response::notFound();
+        if (!$guild) response::notFound();
+
+        $parentId = isset($body['parent_id']) && $body['parent_id'] !== '' ? (string)$body['parent_id'] : null;
+        if ($parentId !== null) {
+            $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $guild->id)->first();
+            if (!$parent || (int)$parent->type !== 4 || $type === 4) {
+                response::json(['message' => 'parent_id must reference a category in this server', 'code' => 50035], 400);
+            }
+        }
+        $overwriteInputs = $body['permission_overwrites'] ?? [];
+        if (!is_array($overwriteInputs) || count($overwriteInputs) > 100) {
+            response::json(['message' => 'permission_overwrites must be an array of at most 100 items', 'code' => 50035], 400);
+        }
+        $overwrites = [];
+        foreach ($overwriteInputs as $overwrite) {
+            if (!is_array($overwrite)) response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+            $targetId = (string)($overwrite['id'] ?? '');
+            $targetType = (int)($overwrite['type'] ?? -1);
+            $allow = (string)($overwrite['allow'] ?? '0');
+            $deny = (string)($overwrite['deny'] ?? '0');
+            if (!preg_match('/^[0-9]{1,20}$/', $targetId)
+                || !in_array($targetType, [0, 1], true)
+                || !preg_match('/^[0-9]{1,20}$/', $allow)
+                || !preg_match('/^[0-9]{1,20}$/', $deny)) {
+                response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+            }
+            $target = $targetType === 0
+                ? $db->table('guild_roles')->where('guild_id', $guild->id)->where('id', $targetId)->first()
+                : $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $targetId)->first();
+            if (!$target) response::json(['message' => 'Permission overwrite target not found in this server', 'code' => 50035], 400);
+            $key = $targetType . ':' . $targetId;
+            if (isset($overwrites[$key])) response::json(['message' => 'Duplicate permission overwrite target', 'code' => 50035], 400);
+            $overwrites[$key] = ['target_id' => $targetId, 'target_type' => $targetType, 'allow_permissions' => $allow, 'deny_permissions' => $deny];
         }
 
         $channelId = $db->table('channels')->insert([
             'guild_id' => $guild->id,
+            'parent_id' => $parentId,
             'type' => $type,
             'position' => (int)($body['position'] ?? 0),
             'name' => $name,
@@ -641,6 +673,10 @@ return static function (router $router): void {
         if (!$channel) {
             response::json(['message' => 'Channel creation failed', 'code' => 0], 500);
         }
+        foreach ($overwrites as $overwrite) {
+            $db->table('channel_permission_overwrites')->insert(['channel_id' => $channel->id] + $overwrite);
+        }
+        $channel = $db->table('channels')->where('id', $channel->id)->first();
         $members = $db->table('guild_members')->where('guild_id', $params['guild_id'])->get();
         $db->table('gateway_events')->insert([
             'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $members)),
@@ -672,6 +708,33 @@ return static function (router $router): void {
         }
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
+        }
+        $overwriteInputs = null;
+        if (array_key_exists('permission_overwrites', $body)) {
+            if ($channel->guild_id === null || !is_array($body['permission_overwrites']) || count($body['permission_overwrites']) > 100) {
+                response::json(['message' => 'Invalid permission_overwrites', 'code' => 50035], 400);
+            }
+            $overwriteInputs = [];
+            foreach ($body['permission_overwrites'] as $overwrite) {
+                if (!is_array($overwrite)) response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+                $targetId = (string)($overwrite['id'] ?? '');
+                $targetType = (int)($overwrite['type'] ?? -1);
+                $allow = (string)($overwrite['allow'] ?? '0');
+                $deny = (string)($overwrite['deny'] ?? '0');
+                if (!preg_match('/^[0-9]{1,20}$/', $targetId)
+                    || !in_array($targetType, [0, 1], true)
+                    || !preg_match('/^[0-9]{1,20}$/', $allow)
+                    || !preg_match('/^[0-9]{1,20}$/', $deny)) {
+                    response::json(['message' => 'Invalid permission overwrite', 'code' => 50035], 400);
+                }
+                $target = $targetType === 0
+                    ? $db->table('guild_roles')->where('guild_id', $channel->guild_id)->where('id', $targetId)->first()
+                    : $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $targetId)->first();
+                if (!$target) response::json(['message' => 'Permission overwrite target not found in this server', 'code' => 50035], 400);
+                $key = $targetType . ':' . $targetId;
+                if (isset($overwriteInputs[$key])) response::json(['message' => 'Duplicate permission overwrite target', 'code' => 50035], 400);
+                $overwriteInputs[$key] = ['target_id' => $targetId, 'target_type' => $targetType, 'allow_permissions' => $allow, 'deny_permissions' => $deny];
+            }
         }
         if ($channel->guild_id !== null && in_array((int)$channel->type, [2, 13], true)) {
             if (array_key_exists('bitrate', $body)) {
@@ -778,6 +841,12 @@ return static function (router $router): void {
         }
 
         $db->table('channels')->where('id', $channel->id)->update($updates);
+        if ($overwriteInputs !== null) {
+            $db->table('channel_permission_overwrites')->where('channel_id', $channel->id)->delete();
+            foreach ($overwriteInputs as $overwrite) {
+                $db->table('channel_permission_overwrites')->insert(['channel_id' => $channel->id] + $overwrite);
+            }
+        }
         $fresh = $db->table('channels')->where('id', $channel->id)->first();
         if ($fresh->guild_id !== null) {
             $members = $db->table('guild_members')->where('guild_id', $fresh->guild_id)->get();
