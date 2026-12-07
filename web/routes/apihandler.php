@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use opencord\authentication;
+use opencord\Community;
 use opencord\DiscordSerializer;
 use opencord\response;
 use opencord\S3Storage;
@@ -212,7 +213,7 @@ return static function (router $router): void {
             ->where('guild_id', $params['guild_id'])
             ->where('user_id', $user->id)
             ->first();
-        if (!$membership || !\opencord\Community::hasPermission($membership, 32)) {
+        if (!$membership || !Community::hasPermission($membership, 32)) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $db->table('guilds')->where('id', $params['guild_id'])->update($updates);
@@ -376,7 +377,7 @@ return static function (router $router): void {
             'verification_level' => 0,
             'default_message_notifications' => 0,
             'explicit_content_filter' => 0,
-            'roles' => \opencord\Community::roles((string)$guild->id),
+            'roles' => Community::roles((string)$guild->id),
             'channels' => $defaultChannel ? [DiscordSerializer::channel($defaultChannel)] : [],
             'emojis' => [],
             'stickers' => [],
@@ -559,7 +560,7 @@ return static function (router $router): void {
         if (!is_array($items) || count($items) < 1 || count($items) > 100) response::json(['message' => 'channels must contain between 1 and 100 channel updates', 'code' => 50035], 400);
         global $db;
         $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
-        if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
+        if (!$membership || (!Community::hasPermission($membership, 16) && !Community::hasPermission($membership, 8))) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $updates = [];
@@ -612,7 +613,7 @@ return static function (router $router): void {
 
         global $db;
         $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
-        if (!$membership || !\opencord\Community::hasPermission($membership, 16)) {
+        if (!$membership || !Community::hasPermission($membership, 16)) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $guild = $db->table('guilds')->where('id', $params['guild_id'])->first();
@@ -649,7 +650,7 @@ return static function (router $router): void {
             if (!$target) response::json(['message' => 'Permission overwrite target not found in this server', 'code' => 50035], 400);
             $key = $targetType . ':' . $targetId;
             if (isset($overwrites[$key])) response::json(['message' => 'Duplicate permission overwrite target', 'code' => 50035], 400);
-            \opencord\Community::requirePermissionBitfieldWithinAuthority((string)$guild->id, $membership, $allow);
+            Community::requirePermissionBitfieldWithinAuthority((string)$guild->id, $membership, $allow);
             $overwrites[$key] = ['target_id' => $targetId, 'target_type' => $targetType, 'allow_permissions' => $allow, 'deny_permissions' => $deny];
         }
 
@@ -851,7 +852,7 @@ return static function (router $router): void {
             if (!$canManage) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
             if ($overwriteInputs !== null) {
                 foreach ($overwriteInputs as $overwrite) {
-                    \opencord\Community::requirePermissionBitfieldWithinAuthority((string)$channel->guild_id, $membership, (string)$overwrite['allow_permissions']);
+                    Community::requirePermissionBitfieldWithinAuthority((string)$channel->guild_id, $membership, (string)$overwrite['allow_permissions']);
                 }
             }
         } elseif ((int)$channel->type !== 3) {
@@ -905,7 +906,7 @@ return static function (router $router): void {
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
+            if (!$membership || (!Community::hasPermission($membership, 16) && !Community::hasPermission($membership, 8))) {
                 response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
             }
             $db->table('messages')->where('channel_id', $channel->id)->delete();
