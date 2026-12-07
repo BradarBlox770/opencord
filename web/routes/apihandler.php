@@ -4,6 +4,7 @@ declare(strict_types=1);
 use opencord\authentication;
 use opencord\DiscordSerializer;
 use opencord\response;
+use opencord\S3Storage;
 use opencord\router;
 
 return static function (router $router): void {
