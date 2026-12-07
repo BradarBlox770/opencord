@@ -839,11 +839,12 @@ return static function (router $router): void {
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
+            $effectivePermissions = DiscordSerializer::effectiveChannelPermissions($channel, $user);
             $isThreadOwner = $channel->parent_id !== null && (string)($channel->thread_owner_id ?? '') === (string)$user->id;
             $canManage = $membership && (
-                \opencord\Community::hasPermission($membership, 16)
-                || \opencord\Community::hasPermission($membership, 8)
-                || ($channel->parent_id !== null && \opencord\Community::hasPermission($membership, 17179869184))
+                ($effectivePermissions & 16) === 16
+                || ($effectivePermissions & 8) === 8
+                || ($channel->parent_id !== null && ($effectivePermissions & 17179869184) === 17179869184)
                 || $isThreadOwner
             );
             if (!$canManage) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
