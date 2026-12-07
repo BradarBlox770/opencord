@@ -7,14 +7,6 @@ $requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 if (str_starts_with($requestPath, '/assets/')) {
     $relativePath = rawurldecode(substr($requestPath, 8));
 
-    // Only allow safe, flat asset filenames.
-    if (
-        !preg_match('/^[a-zA-Z0-9._-]+\.(js|css|wasm|json|svg|png|jpg|jpeg|webp|gif|woff2?|ttf|otf)$/i', $relativePath)
-    ) {
-        http_response_code(404);
-        exit;
-    }
-
     $assetRoot = $projectRoot . '/assets';
     $assetPath = $assetRoot . '/' . $relativePath;
 
@@ -106,36 +98,7 @@ if (str_starts_with($requestPath, '/assets/')) {
         http_response_code(404);
         exit;
     }
-
-    $mimeTypes = [
-        'js' => 'text/javascript; charset=utf-8',
-        'css' => 'text/css; charset=utf-8',
-        'wasm' => 'application/wasm',
-        'json' => 'application/json',
-        'svg' => 'image/svg+xml',
-        'png' => 'image/png',
-        'ico' => 'image/icon',
-        'jpg' => 'image/jpeg',
-        'jpeg' => 'image/jpeg',
-        'webp' => 'image/webp',
-        'gif' => 'image/gif',
-        'woff' => 'font/woff',
-        'woff2' => 'font/woff2',
-        'ttf' => 'font/ttf',
-        'otf' => 'font/otf'
-    ];
-
-    $extension = strtolower(pathinfo($assetPath, PATHINFO_EXTENSION));
-
-    header('Content-Type: ' . ($mimeTypes[$extension] ?? 'application/octet-stream'));
-    header('Content-Length: ' . filesize($assetPath));
-    header('X-Content-Type-Options: nosniff');
-    header('Cache-Control: public, max-age=31536000, immutable');
-
-    readfile($assetPath);
-    exit;
 }
-
 
 /*
  * Serve the hashed client bundles without exposing project files outside the
@@ -178,7 +141,10 @@ if (str_starts_with($requestPath, '/assets/')) {
         'jpeg' => 'image/jpeg',
         'webp' => 'image/webp',
         'gif' => 'image/gif',
-        'ico' => 'image/x-icon',
+        'ico'  => 'image/x-icon',
+        'webm' => 'video/webm',
+        'mp3'  => 'audio/mpeg',
+        'mp4'  => 'video/mp4',
         'woff' => 'font/woff',
         'woff2' => 'font/woff2',
         'ttf' => 'font/ttf',

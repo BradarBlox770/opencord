@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[368991],{983156(e){e.exports={Y:"effectsWrapper_z2D5Yw",z:"effects_z2D5Yw"}},722185(e){e.exports={kL:"container_0AA5nk",pz:"sidebar_0AA5nk",mF:"sidebarSeparator_0AA5nk",oM:"chatArea_0AA5nk"}},727961(e){e.exports={Q:"content_X2Cr6v",T:"chat_X2Cr6v"}}}]);
+//# sourceMappingURL=368991.1e24b637c4b84f24.js.map

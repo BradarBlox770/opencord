@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[877745],{818349(n,u,a){a.d(u,{},{K:function(n){return"off"===n?{clipsEnabled:!1}:{clipsEnabled:!0,enableAutoclipping:"auto"===n}},r:function(n,u){return n?u?"auto":"manual":"off"}})}}]);
+//# sourceMappingURL=2c50fe4e8b22d399.js.map

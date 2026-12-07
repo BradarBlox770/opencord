@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[656997],{422596(p){p.exports={Fx:"itemIcon__E1q45",Y_:"hasTooltip__E1q45",XA:"itemIconBackground__E1q45"}}}]);
+//# sourceMappingURL=656997.ccd66980edb21ef9.js.map

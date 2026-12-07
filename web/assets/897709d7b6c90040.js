@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[499273],{34773(i){i.exports={Ql:"nowPlayingNotification_LCQ2_0",VG:"nowPlayingNotificationAnimationWrapper_LCQ2_0",dn:"nowPlayingNotificationContainer_LCQ2_0",P6:"nowPlayingNotificationWrapper_LCQ2_0",EO:"nowPlayingNotificationClickZone_LCQ2_0",rf:"body_LCQ2_0",bf:"nowPlayingNotificationIcon_LCQ2_0",Gt:"gameIcon_LCQ2_0",G3:"bodyText_LCQ2_0"}}}]);
+//# sourceMappingURL=897709d7b6c90040.js.map

@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[370832],{152531(e,s,r){r.r(s);let t=JSON.parse('{"0y44+Q":["These are accounts from other platforms. Connecting them here can unlock new features on Discord."]}');r.d(s,{},{default:t})}}]);
+//# sourceMappingURL=9391cdc3f66395f3.js.map

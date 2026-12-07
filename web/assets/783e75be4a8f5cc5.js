@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[612165],{153892(s,e,i){i.r(e);let t=JSON.parse('{"Hshnic":["+",[2,"orbAmount"]," Orbs"],"Ss+LJZ":["Keep playing to fill this timer. When it\u2019s full, you\u2019ll earn Orbs."],"sf26RQ":["Close"],"YMCuYt":["Play to Win Orbs!"],"08Kgg0":["Reward Claimed"]}');i.d(e,{},{default:t})}}]);
+//# sourceMappingURL=783e75be4a8f5cc5.js.map

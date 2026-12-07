@@ -1,0 +1,2 @@
+"use strict";(this.webpackChunkdiscord_app=this.webpackChunkdiscord_app||[]).push([[672335],{93842(e,t,a){a.r(t);let o=JSON.parse('{"2dsPje":["Get the full Discord experience, optimized for VR. Join voice, chat with friends, and start video calls as your Meta avatar, all without leaving your headset."],"zrko2m":["Download the new Discord app for Meta Quest!"],"QvXYv2":["Get it on Horizon Store"]}');a.d(t,{},{default:o})}}]);
+//# sourceMappingURL=3c6a8c8e01b77e18.js.map
