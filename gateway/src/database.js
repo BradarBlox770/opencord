@@ -488,7 +488,7 @@ export class OpenCordDatabase {
       params.push(...userIds);
     } else if (query !== '') {
       where += ' AND u.username LIKE ?';
-      params.push(query.replace(/[\\%_]/g, (value) => '\\\\' + value) + '%');
+      params.push(query.replace(/[\\%_]/g, (value) => '\\' + value) + '%');
     }
     params.push(safeLimit);
     const [rows] = await this.pool.execute(
