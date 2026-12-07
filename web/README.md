@@ -40,11 +40,11 @@ The hashed client bundles live in the project-level `assets/` directory. `public
 
 ## HTTP API coverage
 
-The current backend registers **171 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
+The current backend registers **172 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
 The route inventory is maintained in [`../docs/API-COVERAGE.md`](../docs/API-COVERAGE.md). It lists every registered method/path and separates client-observed contracts from known gaps. Important original-client contracts now include guild-scoped message search, ban search, the `/messages/pins` route family, and pin acknowledgement.
 
-A registered route is not automatically a complete implementation. Some response filters, pagination modes, binary upload flows, Gateway opcodes, and private client behaviors remain partial or unimplemented. The original bundled client uses attachment upload negotiation before message creation; OpenCord does not yet claim complete attachment upload compatibility.
+A registered route is not automatically a complete implementation. Some response filters, pagination modes, binary upload flows, Gateway opcodes, and private client behaviors remain partial or unimplemented. The original bundled client negotiates attachment uploads through `POST /api/v9/channels/{channel_id}/attachments`. OpenCord now issues S3-compatible presigned PUT URLs and associates completed upload descriptors with created messages. Configure `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_PUBLIC_URL`; the bucket CORS policy must allow PUT from the web-client origin. Attachment deletion and orphaned-object cleanup remain incomplete.
 
 Billing, subscriptions, payment sources, checkout, Nitro purchases, Orbs, quests, and related purchase/reward systems are explicitly out of scope. Nitro status is manually managed in the `users` table with `is_nitro`, `nitro`, and `nitro_since`.
 
