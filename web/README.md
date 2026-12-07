@@ -40,7 +40,7 @@ The hashed client bundles live in the project-level `assets/` directory. `public
 
 ## HTTP API coverage
 
-The current backend registers **199 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
+The current backend registers **208 PHP API routes** across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
 The route inventory is maintained in [`../docs/API-COVERAGE.md`](../docs/API-COVERAGE.md). It lists every registered method/path and separates client-observed contracts from known gaps. Important original-client contracts now include guild-scoped message search, ban search, the `/messages/pins` route family, and pin acknowledgement.
 
