@@ -526,15 +526,27 @@ export class OpenCordGateway {
     if (!session || typeof data.guild_id !== 'string') return;
     const isMember = await this.repository.isGuildMember(session.userId, data.guild_id);
     if (!isMember) return;
-    const members = await this.repository.getGuildMembers(data.guild_id, data.limit ?? 1000);
+    const userIds = Array.isArray(data.user_ids) ? data.user_ids.map(String).slice(0, 100) : [];
+    const limit = userIds.length
+      ? userIds.length
+      : Math.max(1, Math.min(1000, Number(data.limit) || 1000));
+    const members = await this.repository.getGuildMembers(data.guild_id, limit, {
+      userIds,
+      query: typeof data.query === 'string' ? data.query : '',
+    });
+    const presences = data.presences
+      ? members.map((member) => this.presences.get(String(member.user.id)))
+        .filter((presence) => presence && presence.status !== 'offline')
+        .map((presence) => ({ ...presence }))
+      : [];
     this.dispatch(session, 'GUILD_MEMBERS_CHUNK', {
       guild_id: data.guild_id,
       members,
       chunk_index: 0,
       chunk_count: 1,
-      not_found: [],
+      not_found: userIds.filter((id) => !members.some((member) => String(member.user.id) === id)),
       nonce: data.nonce ?? null,
-      presences: [],
+      presences,
     });
   }
 
