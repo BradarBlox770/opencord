@@ -224,15 +224,59 @@ return static function (router $router): void {
 
     // Message search is scoped to channels the current user can actually read.
     $router->get('/api/v9/channels/{channel_id}/messages/search', static function (array $p): void {
-        $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($p['channel_id'], $user); global $db;
-        $query = trim((string)($_GET['content'] ?? $_GET['q'] ?? ''));
-        if ($query === '' || mb_strlen($query) > 200) response::json(['message' => 'A valid search query is required', 'code' => 50035], 400);
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        $queryText = trim((string)($_GET['content'] ?? $_GET['q'] ?? ''));
+        $authorId = isset($_GET['author_id']) ? (string)$_GET['author_id'] : '';
+        $has = $_GET['has'] ?? [];
+        if (is_string($has)) $has = preg_split('/[,;]/', $has, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if (!is_array($has)) $has = [];
+        $has = array_values(array_unique(array_map('strtolower', array_map('strval', $has))));
+        $allowedHas = ['link', 'embed', 'file', 'image', 'video', 'audio', 'sticker', 'poll'];
+        foreach ($has as $flag) if (!in_array($flag, $allowedHas, true)) response::json(['message' => 'Unsupported search filter', 'code' => 50035], 400);
+        if ($queryText === '' && $authorId === '' && !$has && empty($_GET['pinned'])) response::json(['message' => 'At least one search filter is required', 'code' => 50035], 400);
+        if (mb_strlen($queryText) > 200 || ($authorId !== '' && !preg_match('/^[0-9]{1,20}$/', $authorId))) response::json(['message' => 'Invalid search filter', 'code' => 50035], 400);
+        global $db;
+        $query = $db->table('messages')->where('channel_id', $channel->id);
+        if ($queryText !== '') $query->where('content', 'LIKE', '%' . addcslashes($queryText, '%_\\') . '%');
+        if ($authorId !== '') $query->where('author_id', $authorId);
+        if (!empty($_GET['pinned'])) $query->where('pinned', 1);
+        if (!empty($_GET['before']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['before'])) $query->where('id', '<', (string)$_GET['before']);
+        if (!empty($_GET['after']) && preg_match('/^[0-9]{1,20}$/', (string)$_GET['after'])) $query->where('id', '>', (string)$_GET['after']);
         $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
-        $rows = $db->table('messages')->where('channel_id', $channel->id)->where('content', 'LIKE', '%' . addcslashes($query, '%_') . '%')->orderBy('id', 'desc')->limit($limit)->get();
+        $order = strtolower((string)($_GET['sort_order'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+        $fetchLimit = $has ? min(500, $limit * 5 + 1) : $limit + 1;
+        $rows = $query->orderBy('id', $order)->limit($fetchLimit)->get();
+        $candidatesMore = count($rows) > $fetchLimit - 1;
+        $matchesHas = static function (object $row) use ($has, $db): bool {
+            foreach ($has as $flag) {
+                if ($flag === 'link' && !preg_match('#https?://\\S+#i', (string)$row->content)) return false;
+                if ($flag === 'embed' && (!$row->embeds_json || !json_decode((string)$row->embeds_json, true))) return false;
+                if ($flag === 'sticker' && (!$row->sticker_items_json || !json_decode((string)$row->sticker_items_json, true))) return false;
+                if ($flag === 'poll' && !$db->table('message_polls')->where('message_id', $row->id)->first()) return false;
+                if (in_array($flag, ['file', 'image', 'video', 'audio'], true)) {
+                    $attachments = $db->table('message_attachments')->where('message_id', $row->id)->get();
+                    $found = false;
+                    foreach ($attachments as $attachment) {
+                        $type = strtolower((string)($attachment->content_type ?? ''));
+                        if ($flag === 'file' || str_starts_with($type, $flag . '/')) { $found = true; break; }
+                    }
+                    if (!$found) return false;
+                }
+            }
+            return true;
+        };
+        $filtered = [];
+        foreach ($rows as $row) if ($matchesHas($row)) $filtered[] = $row;
+        $hasMore = count($filtered) > $limit || ($has && $candidatesMore);
+        if (count($filtered) > $limit) $filtered = array_slice($filtered, 0, $limit);
         $messages = [];
-        foreach ($rows as $row) { $serialized = DiscordSerializer::message($row, (string)$user->id); if ($serialized) $messages[] = $serialized; }
-        response::json(['messages' => $messages, 'total_results' => count($messages), 'analytics_id' => null]);
-    });
+        foreach ($filtered as $row) {
+            $serialized = DiscordSerializer::message($row, (string)$user->id);
+            if ($serialized) $messages[] = $serialized;
+        }
+        response::json(['messages' => $messages, 'total_results' => count($messages), 'analytics_id' => null, 'has_more' => $hasMore]);
+    });;
 
     // Thread and forum API contracts. All lookups are scoped to a readable parent channel.
     $serializeThreadMember = static function (object $row, string $threadId): array {
