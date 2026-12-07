@@ -6,7 +6,7 @@ class QueryPool {
   calls = [];
   async execute(sql, params) {
     this.calls.push({ sql, params });
-    if (sql.includes('FROM guild_members AS gm') && sql.includes('UNION')) {
+    if (sql.includes('FROM guild_members AS gm\n') && sql.includes('UNION')) {
       return [[{ guild_id: '200' }, { guild_id: '201' }]];
     }
     if (sql.includes('FROM relationships')) {
