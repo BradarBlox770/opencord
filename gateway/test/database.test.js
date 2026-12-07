@@ -4,6 +4,7 @@ import { OpenCordDatabase } from '../src/database.js';
 
 class QueryPool {
   calls = [];
+  permissionOverwrites = [];
 
   async execute(sql, params) {
     this.calls.push({ sql, params });
@@ -21,7 +22,7 @@ class QueryPool {
     if (sql.includes('FROM guild_member_roles AS gmr')) return [[]];
     if (sql.includes('SELECT role_id FROM guild_member_roles WHERE guild_id')) return [[]];
     if (sql.includes('SELECT id, parent_id, voice_status, UNIX_TIMESTAMP(voice_start_time)')) return [[{ id: '301', parent_id: null, voice_status: 'Meeting', voice_start_time_unix: 1796637600 }]];
-    if (sql.includes('SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites')) return [[]];
+    if (sql.includes('SELECT channel_id, target_id, target_type, allow_permissions, deny_permissions FROM channel_permission_overwrites')) return [this.permissionOverwrites];
     if (sql.includes('SELECT channel_id, session_id FROM gateway_voice_states')) return [[]];
     if (sql.includes('INSERT INTO gateway_voice_states')) return [{ affectedRows: 1 }];
     if (sql.includes('UPDATE channels SET voice_start_time = COALESCE')) return [{ affectedRows: 1 }];
@@ -111,7 +112,7 @@ test('channel info repository limits fields to requested voice metadata', async 
   assert.deepEqual(rows[0], {
     id: '301', status: 'Meeting', voice_start_time: 1796637600,
   });
-  assert.match(pool.calls[0].sql, /type IN \(2, 13\)/);
+  assert.match(pool.calls.find((call) => call.sql.includes('type IN (2, 13)')).sql, /type IN \(2, 13\)/);
   assert.deepEqual(pool.calls.find((call) => call.sql.includes('type IN (2, 13)')).params, ['200', '301', '302']);
 });
 
@@ -125,4 +126,16 @@ test('voice join creates a start timestamp without replacing an existing timesta
   assert.match(pool.calls[1].sql, /INSERT INTO gateway_voice_states/);
   assert.match(pool.calls[2].sql, /COALESCE\(voice_start_time, NOW\(\)\)/);
   assert.deepEqual(pool.calls[2].params, ['301', '200']);
+});
+
+
+test('channel info hides voice channel metadata when VIEW_CHANNEL is denied', async () => {
+  const pool = new QueryPool();
+  pool.permissionOverwrites = [{
+    channel_id: '301', target_id: '200', target_type: 0,
+    allow_permissions: '0', deny_permissions: '1024',
+  }];
+  const database = new OpenCordDatabase(pool);
+  const rows = await database.getChannelInfo('200', ['301'], ['status'], '100');
+  assert.deepEqual(rows, []);
 });
