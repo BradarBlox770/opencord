@@ -2,7 +2,7 @@
 
 Generated from the current PHP route registrations. This is a route-level inventory, not a claim of complete Discord parity. A route is only considered functionally complete after request validation, authorization, persistence, response shape, and real-time side effects have been verified.
 
-**Registered PHP routes: 171.**
+**Registered PHP routes: 172.**
 
 ## Client-contract verification
 
@@ -38,6 +38,7 @@ The original client also contains attachment upload negotiation and additional G
 - `POST /api/v9/users/@me/channels`
 - `POST /api/v9/users/@me/channels/bulk-leave`
 - `GET /api/v9/gateway`
+- `POST /api/v9/channels/{channel_id}/attachments`
 - `GET /api/v9/guilds/{guild_id}/channels`
 - `POST /api/v9/guilds/{guild_id}/channels`
 - `PATCH /api/v9/channels/{channel_id}`
@@ -207,7 +208,7 @@ The original client also contains attachment upload negotiation and additional G
 
 ## Known compatibility gaps
 
-- Message attachment upload negotiation, binary upload handling, deletion, and attachment association during message creation. The client requests an upload URL and uploaded filename before sending the message.
+- Attachment deletion, object-existence verification after direct S3 upload, and orphaned-object cleanup. Upload negotiation and message attachment association now use S3-compatible presigned PUT URLs; configure bucket CORS to allow PUT from the web-client origin and set `S3_PUBLIC_URL` to a readable media base URL.
 - Full guild message search filters, pagination cursors, and search-tab endpoints. The current guild search supports a bounded content query and visible-channel filtering.
 - Full Gateway opcode coverage, including lazy guild/member subscriptions, channel resync, recent-message requests, forum unread requests, and command/soundboard metadata requests.
 - Complete forum post data, thread search, forum tags, and every archived-thread pagination mode.
