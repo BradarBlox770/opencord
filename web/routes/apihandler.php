@@ -559,7 +559,7 @@ return static function (router $router): void {
         if (!is_array($items) || count($items) < 1 || count($items) > 100) response::json(['message' => 'channels must contain between 1 and 100 channel updates', 'code' => 50035], 400);
         global $db;
         $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
-        if (!$membership || (!\\opencord\\Community::hasPermission($membership, 16) && !\\opencord\\Community::hasPermission($membership, 8))) {
+        if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
             response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         }
         $updates = [];
