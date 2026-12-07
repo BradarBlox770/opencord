@@ -23,6 +23,7 @@ jobs:
       - name: Lint backend PHP
         run: |
           find web -path 'web/vendor' -prune -o -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+          php web/tests/s3_storage_test.php
 
   gateway:
     name: Gateway tests
