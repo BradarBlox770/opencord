@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS channels (
   invitable TINYINT(1) NOT NULL DEFAULT 1,
   auto_archive_duration SMALLINT UNSIGNED NOT NULL DEFAULT 1440,
   archived_at TIMESTAMP NULL,
+  voice_status VARCHAR(500) NULL,
+  voice_start_time DATETIME NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_channels_guild_position (guild_id, position)
 ) ENGINE=InnoDB;
