@@ -85,3 +85,45 @@ OpenCord includes an early-loading client-side API tracer for diagnosing missing
 - Unknown API routes are also written to the PHP error log with method, path, and sanitized query parameters.
 
 Set `API_DEBUG=false` in `.env` to disable the tracer. The tracer only observes requests; it does not change the original Discord client payloads or silently implement missing APIs.
+
+
+### API compatibility additions
+
+Run `migrations/005_reactions_gateway_events.sql` after migrations 003 and 004 on existing installations. Fresh installations using `migrations/schema.sql` already include these tables. The additions cover the documented channel typing, message pin, and message reaction routes, and use a small database outbox so the Gateway can deliver the corresponding documented dispatch events. `/api/status` is a public health endpoint; set `MAINTENANCE_MODE=true` and optionally `MAINTENANCE_MESSAGE` in `.env` to report maintenance mode.
+
+
+## Extended Discord client resources
+
+After migrations `003`, `004`, and `005`, apply `migrations/006_client_api_features.sql`.
+This migration adds persistent notes, read states, mentions, message attachments/embeds,
+threads, polls, scheduled messages/events, emojis, stickers, webhooks, audit logs,
+auto-moderation rules, onboarding, stage instances, soundboard entries, and guild
+application-command records. These are real persisted resources, not placeholder
+responses. Unsupported Discord infrastructure such as external voice RTC relays and
+third-party OAuth providers is not emulated by these endpoints.
+
+Nitro is deliberately operator-managed and has no checkout, payment, billing, Orb,
+mission, or Orb-store implementation. Grant it directly in MariaDB:
+
+```sql
+UPDATE users SET is_nitro = 1, nitro = 'Basic', nitro_since = NOW() WHERE id = 123;
+UPDATE users SET is_nitro = 1, nitro = 'Classic', nitro_since = NOW() WHERE id = 123;
+UPDATE users SET is_nitro = 1, nitro = 'Full', nitro_since = NOW() WHERE id = 123;
+UPDATE users SET is_nitro = 0, nitro = NULL, nitro_since = NULL WHERE id = 123;
+```
+
+The user payload exposes Discord's `premium_type` and `premium_since` fields. `Basic`,
+`Classic`, and `Full` map to premium types `3`, `1`, and `2` respectively.
+
+
+### Advanced profiles and operator-managed Nitro
+
+Run `migrations/007_advanced_user_profiles.sql` after migration 006. Profile edits support avatar/banner uploads, global name, username, bio, pronouns, accent color, two-color profile themes, profile effect/frame metadata, avatar decoration metadata, display-name styles, primary server identity, and custom status. Profile cosmetic metadata is stored as JSON and is not connected to a store or purchase flow.
+
+Nitro is assigned directly in `users`; no billing, checkout, payment, Orbs, quest, or Orbs-store APIs are provided:
+
+```sql
+UPDATE users SET is_nitro = 1, nitro = 'Basic', nitro_since = NOW() WHERE id = 123;
+```
+
+Accepted `nitro` values are `Basic`, `Classic`, and `Full`. Set `is_nitro = 0` to remove Nitro.

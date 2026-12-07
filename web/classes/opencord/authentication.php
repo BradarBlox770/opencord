@@ -86,10 +86,14 @@ final class authentication
             'accent_color' => isset($user->accent_color) ? (int)$user->accent_color : null,
             'bio' => $user->bio ?? null,
             'pronouns' => $user->pronouns ?? null,
+            'premium_type' => \opencord\UserProfile::premiumType($user),
+            'premium_since' => !empty($user->is_nitro) && !empty($user->nitro_since) ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$user->nitro_since)) : null,
             'bot' => false,
             'system' => false,
             'flags' => (int)$user->flags,
-            'public_flags' => (int)$user->public_flags
+            'public_flags' => (int)$user->public_flags,
+            'avatar_decoration_data' => isset($user->avatar_decoration_json) && $user->avatar_decoration_json ? (json_decode((string)$user->avatar_decoration_json, true) ?: null) : null,
+            'primary_guild' => isset($user->primary_guild_id) && $user->primary_guild_id ? ['identity_guild_id' => (string)$user->primary_guild_id, 'identity_enabled' => true, 'tag' => null, 'badge' => null] : null
         ];
         if ($includePrivateFields) {
             $serialized['email'] = (string)$user->email;

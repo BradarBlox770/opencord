@@ -34,7 +34,7 @@ class FakeSocket extends EventEmitter {
 }
 
 class MemoryRepository {
-  constructor() { this.messages = []; this.guildIds = ['200']; this.relationships = []; }
+  constructor() { this.messages = []; this.guildIds = ['200']; this.relationships = []; this.events = []; }
   async authenticateToken(token) { return token === 'test-token' ? user : null; }
   async getReadyData() {
     return { user, guilds: this.guildIds.map((id) => ({ ...guild, id })), privateChannels: [], relationships: this.relationships, userSettings: {} };
@@ -45,6 +45,10 @@ class MemoryRepository {
   async getChannelAudience() { return ['100']; }
   async getPresenceAudience() { return ['100']; }
   async getMessageSnapshot() { return [...this.messages]; }
+  async getLatestGatewayEventId() { return '0'; }
+  async getGatewayEvents(afterId) { return this.events.filter((event) => BigInt(event.id) > BigInt(afterId)); }
+  async getGuildMemberIds(guildId) { return guildId === '200' ? ['100'] : []; }
+  async isVoiceChannel(guildId, channelId) { return guildId === '200' && channelId === '301'; }
 }
 
 const settings = {
@@ -259,4 +263,76 @@ test('new guild memberships are synchronized to connected gateway sessions', asy
   await fixture.gateway.pollGuildMemberships();
   const created = await waitForPacket(socket, (packet) => packet.t === 'GUILD_CREATE' && packet.d.id === '201');
   assert.equal(created.d.name, 'Test Guild');
+});
+
+
+test('Gateway forwards queued REST dispatch events to active recipient sessions', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+
+  fixture.repository.events.push({
+    id: '1', recipients_json: '["100"]', event_name: 'TYPING_START',
+    event_json: '{"channel_id":"300","user_id":"100","timestamp":123}',
+  });
+  await fixture.gateway.pollGatewayEvents();
+  const typing = await waitForPacket(socket, (packet) => packet.t === 'TYPING_START');
+  assert.equal(typing.d.channel_id, '300');
+  assert.equal(typing.d.user_id, '100');
+});
+
+test('Gateway handles documented voice-state update opcode for valid guild voice channels', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+
+  socket.receive({ op: 4, d: { guild_id: '200', channel_id: '301', self_mute: true, self_deaf: false } });
+  const state = await waitForPacket(socket, (packet) => packet.t === 'VOICE_STATE_UPDATE');
+  assert.equal(state.d.guild_id, '200');
+  assert.equal(state.d.channel_id, '301');
+  assert.equal(state.d.user_id, '100');
+  assert.equal(state.d.self_mute, true);
+});
+
+test('Gateway propagates activity objects from Presence Update without dropping activity fields', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: { $browser: 'Chrome' }, presence: {} } });
+  await waitForPacket(socket, (packet) => packet.t === 'READY');
+
+  socket.receive({
+    op: 3,
+    d: {
+      since: null,
+      status: 'online',
+      afk: false,
+      activities: [{ name: 'OpenCord Test', type: 0, application_id: '900', details: 'Testing', state: 'Gateway' }],
+    },
+  });
+  const presence = await waitForPacket(socket, (packet) => packet.t === 'PRESENCE_UPDATE' && packet.d.user.id === '100' && packet.d.activities?.some((activity) => activity.name === 'OpenCord Test'));
+  assert.equal(presence.d.activities[0].name, 'OpenCord Test');
+  assert.equal(presence.d.activities[0].application_id, '900');
+  assert.equal(presence.d.activities[0].details, 'Testing');
+});
+
+
+test('Gateway includes operator-managed custom status in friend presence payloads', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  fixture.gateway.customStatuses.set('101', { text: 'Building OpenCord', emoji: '🛠️' });
+  const payload = fixture.gateway.presencePayload('101', {
+    status: 'online', activities: [], since: null, afk: false, client_status: { web: 'online' },
+  });
+  const custom = payload.activities.find((activity) => activity.type === 4);
+  assert.equal(custom.name, 'Custom Status');
+  assert.equal(custom.state, 'Building OpenCord');
+  assert.equal(custom.emoji.name, '🛠️');
 });

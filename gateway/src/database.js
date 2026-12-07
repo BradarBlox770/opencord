@@ -12,10 +12,14 @@ const publicUser = (row) => ({
   accent_color: row.accent_color == null ? null : Number(row.accent_color),
   bio: row.bio ?? null,
   pronouns: row.pronouns ?? null,
+  premium_type: row.is_nitro ? ({ Classic: 1, Full: 2, Basic: 3 }[row.nitro] ?? 3) : 0,
+  premium_since: row.is_nitro && row.nitro_since ? new Date(row.nitro_since).toISOString() : null,
   bot: false,
   system: false,
   flags: Number(row.flags ?? 0),
   public_flags: Number(row.public_flags ?? 0),
+  avatar_decoration_data: parseJson(row.avatar_decoration_json),
+  primary_guild: row.primary_guild_id ? { identity_guild_id: String(row.primary_guild_id), identity_enabled: true, tag: null, badge: null } : null,
 });
 
 const fullUser = (row) => ({
@@ -24,6 +28,11 @@ const fullUser = (row) => ({
   mfa_enabled: Boolean(row.mfa_enabled),
   verified: Boolean(row.verified),
 });
+
+function parseJson(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  try { return JSON.parse(value); } catch { return null; }
+}
 
 function serializeChannel(row, recipients = []) {
   const isDm = row.guild_id === null;
@@ -39,13 +48,15 @@ function serializeChannel(row, recipients = []) {
     rate_limit_per_user: Number(row.rate_limit_per_user ?? 0),
     icon: row.icon ?? null,
     owner_id: row.owner_id == null ? null : String(row.owner_id),
+    parent_id: row.parent_id == null ? null : String(row.parent_id),
+    ...(row.parent_id == null ? {} : { thread_metadata: { archived: Boolean(row.archived), auto_archive_duration: Number(row.auto_archive_duration ?? 1440), archive_timestamp: row.archived_at ? new Date(row.archived_at).toISOString() : null, locked: Boolean(row.locked), invitable: Boolean(row.invitable) } }),
     permission_overwrites: [],
     flags: 0,
     ...(isDm ? { recipients } : {}),
   };
 }
 
-function serializeGuild(row, membership, channels = [], members = [], roles = []) {
+function serializeGuild(row, membership, channels = [], members = [], roles = [], emojis = [], stickers = [], scheduledEvents = [], stageInstances = [], threads = []) {
   const guildId = String(row.id);
   const defaultRole = {
     id: guildId,
@@ -87,8 +98,10 @@ function serializeGuild(row, membership, channels = [], members = [], roles = []
     default_message_notifications: Number(row.default_message_notifications ?? 0),
     explicit_content_filter: Number(row.explicit_content_filter ?? 0),
     roles: roles.length ? roles : [defaultRole],
-    emojis: [],
-    stickers: [],
+    emojis,
+    stickers,
+    guild_scheduled_events: scheduledEvents,
+    stage_instances: stageInstances,
     mfa_level: 0,
     premium_tier: 0,
     premium_subscription_count: 0,
@@ -97,11 +110,10 @@ function serializeGuild(row, membership, channels = [], members = [], roles = []
     rules_channel_id: row.rules_channel_id == null ? null : String(row.rules_channel_id),
     public_updates_channel_id: row.public_updates_channel_id == null ? null : String(row.public_updates_channel_id),
     channels,
-    threads: [],
+    threads,
     members,
     presences: [],
     voice_states: [],
-    stage_instances: [],
     incidents_data: null,
     data_mode: 'full',
   };
@@ -195,6 +207,24 @@ export class OpenCordDatabase {
   }
 
   async getReadyData(userId) {
+    // Repair owner memberships created by older imports. Without this row the
+    // REST guild list and Gateway READY can disagree, making owned servers vanish.
+    await this.pool.execute(
+      `INSERT INTO guild_members (guild_id, user_id, is_owner, permissions, joined_at)
+       SELECT g.id, g.owner_id, 1, 8, g.created_at
+       FROM guilds AS g
+       LEFT JOIN guild_members AS gm ON gm.guild_id = g.id AND gm.user_id = g.owner_id
+       WHERE g.owner_id = ? AND gm.user_id IS NULL`,
+      [userId],
+    );
+    await this.pool.execute(
+      `UPDATE guild_members AS gm
+       INNER JOIN guilds AS g ON g.id = gm.guild_id
+       SET gm.is_owner = 1, gm.permissions = 8
+       WHERE g.owner_id = ? AND gm.user_id = ?`,
+      [userId, userId],
+    );
+
     const [guildRows] = await this.pool.execute(
       `SELECT g.*, gm.is_owner, gm.permissions
        FROM guild_members AS gm
@@ -225,10 +255,24 @@ export class OpenCordDatabase {
     }
 
     const [relationshipRows] = await this.pool.execute(
-      `SELECT r.type, r.nickname, r.target_id AS relationship_id, u.* FROM relationships AS r
-       INNER JOIN users AS u ON u.id = r.target_id
-       WHERE r.user_id = ? ORDER BY u.username ASC`,
-      [userId],
+      `SELECT rel.type, rel.nickname, rel.relationship_id, u.*
+       FROM (
+         SELECT r.type, r.nickname, r.target_id AS relationship_id
+         FROM relationships AS r WHERE r.user_id = ?
+         UNION ALL
+         SELECT CASE r.type WHEN 4 THEN 3 WHEN 3 THEN 4 ELSE 1 END AS type,
+                NULL AS nickname, r.user_id AS relationship_id
+         FROM relationships AS r
+         WHERE r.target_id = ? AND r.type IN (1, 3, 4)
+           AND NOT EXISTS (
+             SELECT 1 FROM relationships AS own
+             WHERE own.user_id = ? AND own.target_id = r.user_id
+           )
+       ) AS rel
+       INNER JOIN users AS u ON u.id = rel.relationship_id
+       WHERE u.disabled = 0
+       ORDER BY u.username ASC`,
+      [userId, userId, userId],
     );
 
     const [settingsRows] = await this.pool.execute(
@@ -240,6 +284,14 @@ export class OpenCordDatabase {
       try { userSettings = JSON.parse(settingsRows[0].settings_json); } catch { userSettings = {}; }
     }
 
+    const [readStateRows] = await this.pool.execute('SELECT channel_id, last_message_id, mention_count, last_pin_timestamp FROM channel_read_states WHERE user_id = ?', [userId]);
+    const [guildSettingRows] = await this.pool.execute('SELECT guild_id, settings_json FROM user_guild_settings WHERE user_id = ?', [userId]);
+    const userGuildSettings = guildSettingRows.map((row) => {
+      let settings = {}; try { settings = JSON.parse(row.settings_json || '{}'); } catch { settings = {}; }
+      return { guild_id: String(row.guild_id), ...settings };
+    });
+    const readState = readStateRows.map((row) => ({ channel_id: String(row.channel_id), last_message_id: row.last_message_id == null ? null : String(row.last_message_id), mention_count: Number(row.mention_count ?? 0), last_pin_timestamp: row.last_pin_timestamp ? new Date(row.last_pin_timestamp).toISOString() : null }));
+
     const [selfRows] = await this.pool.execute('SELECT * FROM users WHERE id = ? LIMIT 1', [userId]);
     const user = selfRows[0];
     if (!user) throw new Error(`User ${userId} disappeared while preparing READY`);
@@ -247,11 +299,15 @@ export class OpenCordDatabase {
     const guilds = [];
     for (const guild of guildRows) {
       const [channelRows] = await this.pool.execute(
-        'SELECT * FROM channels WHERE guild_id = ? ORDER BY position ASC, id ASC',
+        'SELECT * FROM channels WHERE guild_id = ? AND parent_id IS NULL ORDER BY position ASC, id ASC',
+        [guild.id],
+      );
+      const [threadRows] = await this.pool.execute(
+        'SELECT * FROM channels WHERE guild_id = ? AND parent_id IS NOT NULL ORDER BY id ASC',
         [guild.id],
       );
       const [memberRows] = await this.pool.execute(
-        `SELECT u.*, gm.joined_at, gm.nick FROM guild_members AS gm
+        `SELECT u.*, gm.joined_at, gm.nick, gm.communication_disabled_until FROM guild_members AS gm
          INNER JOIN users AS u ON u.id = gm.user_id
          WHERE gm.guild_id = ? ORDER BY gm.joined_at ASC`,
         [guild.id],
@@ -264,6 +320,10 @@ export class OpenCordDatabase {
         'SELECT user_id, role_id FROM guild_member_roles WHERE guild_id = ?',
         [guild.id],
       );
+      const [emojiRows] = await this.pool.execute('SELECT id, name, animated FROM guild_emojis WHERE guild_id = ?', [guild.id]);
+      const [stickerRows] = await this.pool.execute('SELECT id, name, description, tags, format_type FROM guild_stickers WHERE guild_id = ?', [guild.id]);
+      const [eventRows] = await this.pool.execute('SELECT * FROM scheduled_events WHERE guild_id = ? ORDER BY scheduled_start_time ASC', [guild.id]);
+      const [stageRows] = await this.pool.execute('SELECT * FROM stage_instances WHERE guild_id = ?', [guild.id]);
       const rolesByUser = new Map();
       for (const row of memberRoleRows) {
         const key = String(row.user_id);
@@ -280,6 +340,7 @@ export class OpenCordDatabase {
         mute: false,
         pending: false,
         flags: 0,
+        communication_disabled_until: member.communication_disabled_until ? new Date(member.communication_disabled_until).toISOString() : null,
       }));
       guilds.push(serializeGuild(
         guild,
@@ -287,6 +348,11 @@ export class OpenCordDatabase {
         channelRows.map((channel) => serializeChannel(channel)),
         members,
         roleRows.map(serializeRole),
+        emojiRows.map((row) => ({ id: String(row.id), name: row.name, roles: [], user: null, require_colons: true, managed: false, animated: Boolean(row.animated), available: true })),
+        stickerRows.map((row) => ({ id: String(row.id), guild_id: String(guild.id), name: row.name, description: row.description, tags: row.tags, type: 2, format_type: Number(row.format_type), available: true, user: null })),
+        eventRows.map((row) => ({ id: String(row.id), guild_id: String(row.guild_id), channel_id: row.channel_id == null ? null : String(row.channel_id), creator_id: String(row.creator_id), name: row.name, description: row.description, scheduled_start_time: new Date(row.scheduled_start_time).toISOString(), scheduled_end_time: row.scheduled_end_time ? new Date(row.scheduled_end_time).toISOString() : null, privacy_level: Number(row.privacy_level), status: Number(row.status), entity_type: Number(row.entity_type), entity_id: row.entity_id == null ? null : String(row.entity_id), entity_metadata: row.entity_metadata_json ? JSON.parse(row.entity_metadata_json) : null })),
+        stageRows.map((row) => ({ id: String(row.id), guild_id: String(row.guild_id), channel_id: String(row.channel_id), topic: row.topic, privacy_level: Number(row.privacy_level), discoverable_disabled: true })),
+        threadRows.map((channel) => serializeChannel(channel)),
       ));
     }
 
@@ -301,7 +367,77 @@ export class OpenCordDatabase {
         user: publicUser(relationship),
       })),
       userSettings,
+      userGuildSettings,
+      readState,
     };
+  }
+
+  async getLatestGatewayEventId() {
+    const [rows] = await this.pool.query('SELECT COALESCE(MAX(id), 0) AS id FROM gateway_events');
+    return String(rows[0]?.id ?? '0');
+  }
+
+  async getCustomStatus(userId) {
+    const [rows] = await this.pool.execute(
+      'SELECT status_text, status_emoji FROM users WHERE id = ? LIMIT 1',
+      [userId],
+    );
+    const row = rows[0];
+    if (!row || (!row.status_text && !row.status_emoji)) return null;
+    return { text: row.status_text ?? null, emoji: row.status_emoji ?? null };
+  }
+
+  async getGatewayEvents(afterId, limit = 250) {
+    const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 250));
+    const [rows] = await this.pool.execute(
+      `SELECT id, recipients_json, event_name, event_json
+       FROM gateway_events WHERE id > ? ORDER BY id ASC LIMIT ${safeLimit}`,
+      [String(afterId)],
+    );
+    return rows;
+  }
+
+  async getGuildMemberIds(guildId) {
+    const [rows] = await this.pool.execute(
+      'SELECT user_id FROM guild_members WHERE guild_id = ?',
+      [String(guildId)],
+    );
+    return rows.map((row) => String(row.user_id));
+  }
+
+  async isVoiceChannel(guildId, channelId) {
+    const [rows] = await this.pool.execute(
+      'SELECT 1 FROM channels WHERE id = ? AND guild_id = ? AND type IN (2, 13) LIMIT 1',
+      [String(channelId), String(guildId)],
+    );
+    return rows.length > 0;
+  }
+
+  async setVoiceState({ guildId, channelId, userId, sessionId, selfDeaf = false, selfMute = false, selfVideo = false, selfStream = false }) {
+    if (channelId == null) {
+      await this.pool.execute('DELETE FROM gateway_voice_states WHERE guild_id = ? AND user_id = ?', [String(guildId), String(userId)]);
+      return;
+    }
+    await this.pool.execute(
+      `INSERT INTO gateway_voice_states (guild_id, channel_id, user_id, session_id, self_deaf, self_mute, self_video, self_stream)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE channel_id = VALUES(channel_id), session_id = VALUES(session_id), self_deaf = VALUES(self_deaf), self_mute = VALUES(self_mute), self_video = VALUES(self_video), self_stream = VALUES(self_stream)`,
+      [String(guildId), String(channelId), String(userId), String(sessionId), selfDeaf ? 1 : 0, selfMute ? 1 : 0, selfVideo ? 1 : 0, selfStream ? 1 : 0],
+    );
+  }
+
+  async clearVoiceSession(sessionId) {
+    const [rows] = await this.pool.execute('SELECT guild_id, channel_id, user_id FROM gateway_voice_states WHERE session_id = ?', [String(sessionId)]);
+    await this.pool.execute('DELETE FROM gateway_voice_states WHERE session_id = ?', [String(sessionId)]);
+    return rows.map((row) => ({ guildId: String(row.guild_id), channelId: String(row.channel_id), userId: String(row.user_id) }));
+  }
+
+  async getVoiceAudience(guildId, channelId) {
+    const [rows] = await this.pool.execute(
+      'SELECT user_id FROM gateway_voice_states WHERE guild_id = ? AND channel_id = ?',
+      [String(guildId), String(channelId)],
+    );
+    return rows.map((row) => String(row.user_id));
   }
 
   async getGuildIds(userId) {
@@ -322,7 +458,7 @@ export class OpenCordDatabase {
 
   async getGuildMembers(guildId, limit = 1000) {
     const [rows] = await this.pool.execute(
-      `SELECT u.*, gm.joined_at, gm.nick FROM guild_members AS gm
+      `SELECT u.*, gm.joined_at, gm.nick, gm.communication_disabled_until FROM guild_members AS gm
        INNER JOIN users AS u ON u.id = gm.user_id
        WHERE gm.guild_id = ? ORDER BY gm.joined_at ASC LIMIT ?`,
       [guildId, Math.min(1000, Math.max(1, Number(limit) || 1000))],
@@ -380,26 +516,53 @@ export class OpenCordDatabase {
     const [rows] = await this.pool.query(
       `SELECT m.*, u.username AS author_username, u.global_name AS author_global_name,
               u.avatar AS author_avatar, u.flags AS author_flags,
-              u.public_flags AS author_public_flags
+              u.public_flags AS author_public_flags, w.name AS webhook_name, w.avatar AS webhook_default_avatar
        FROM messages AS m
        INNER JOIN users AS u ON u.id = m.author_id
+       LEFT JOIN guild_webhooks AS w ON w.id = m.webhook_id
        ORDER BY m.id DESC LIMIT ${safeLimit}`,
     );
     rows.reverse();
+    if (!rows.length) return [];
+    const ids = rows.map((row) => String(row.id));
+    const placeholders = ids.map(() => '?').join(',');
+    const [mentionRows] = await this.pool.execute(
+      `SELECT mm.message_id, u.id, u.username, u.global_name, u.avatar, u.flags, u.public_flags
+       FROM message_mentions mm INNER JOIN users u ON u.id = mm.mentioned_user_id
+       WHERE mm.message_id IN (${placeholders})`, ids,
+    );
+    const [attachmentRows] = await this.pool.execute(
+      `SELECT * FROM message_attachments WHERE message_id IN (${placeholders}) ORDER BY id ASC`, ids,
+    );
+    const [pollRows] = await this.pool.execute(
+      `SELECT * FROM message_polls WHERE message_id IN (${placeholders})`, ids,
+    );
+    const mentionsByMessage = new Map();
+    for (const row of mentionRows) {
+      const key = String(row.message_id); const list = mentionsByMessage.get(key) ?? [];
+      list.push({ id: String(row.id), username: row.username, global_name: row.global_name ?? null, discriminator: '0', avatar: row.avatar ?? null, bot: false, system: false, flags: Number(row.flags ?? 0), public_flags: Number(row.public_flags ?? 0) });
+      mentionsByMessage.set(key, list);
+    }
+    const attachmentsByMessage = new Map();
+    for (const row of attachmentRows) {
+      const key = String(row.message_id); const list = attachmentsByMessage.get(key) ?? [];
+      list.push({ id: String(row.id), filename: row.filename, description: row.description ?? null, content_type: row.content_type ?? null, size: Number(row.size), url: row.url, proxy_url: row.proxy_url, width: row.width == null ? null : Number(row.width), height: row.height == null ? null : Number(row.height) });
+      attachmentsByMessage.set(key, list);
+    }
+    const pollsByMessage = new Map(pollRows.map((row) => [String(row.message_id), { question: { text: row.question_text, emoji: null }, answers: JSON.parse(row.answers_json || '[]'), expiry: row.expires_at ? new Date(row.expires_at).toISOString() : null, allow_multiselect: Boolean(row.allow_multiselect), layout_type: Number(row.layout_type) }]));
     return rows.map((row) => ({
-      id: String(row.id),
-      channel_id: String(row.channel_id),
-      guild_id: row.guild_id == null ? null : String(row.guild_id),
-      author_id: String(row.author_id),
-      content: String(row.content ?? ''),
-      pinned: Boolean(row.pinned),
-      created_at: row.created_at,
-      edited_at: row.edited_at,
-      author_username: row.author_username,
-      author_global_name: row.author_global_name,
-      author_avatar: row.author_avatar,
-      author_flags: row.author_flags,
-      author_public_flags: row.author_public_flags,
+      id: String(row.id), channel_id: String(row.channel_id), guild_id: row.guild_id == null ? null : String(row.guild_id),
+      author_id: String(row.author_id), content: String(row.content ?? ''), pinned: Boolean(row.pinned),
+      created_at: row.created_at, edited_at: row.edited_at, author_username: row.author_username,
+      author_global_name: row.author_global_name, author_avatar: row.author_avatar,
+      author_flags: row.author_flags, author_public_flags: row.author_public_flags,
+      webhook_id: row.webhook_id == null ? null : String(row.webhook_id), webhook_name: row.webhook_name ?? null,
+      webhook_avatar: row.webhook_avatar ?? null, webhook_username: row.webhook_username ?? null,
+      mentions: mentionsByMessage.get(String(row.id)) ?? [],
+      mention_roles: [...new Set([...String(row.content ?? '').matchAll(/<@&([0-9]{1,20})>/g)].map((match) => match[1]))],
+      mention_everyone: /@(everyone|here)\b/i.test(String(row.content ?? '')),
+      attachments: attachmentsByMessage.get(String(row.id)) ?? [],
+      poll: pollsByMessage.get(String(row.id)) ?? null,
     }));
   }
 

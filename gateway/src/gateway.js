@@ -8,6 +8,7 @@ const OP = Object.freeze({
   HEARTBEAT: 1,
   IDENTIFY: 2,
   PRESENCE_UPDATE: 3,
+  VOICE_STATE_UPDATE: 4,
   RESUME: 6,
   RECONNECT: 7,
   REQUEST_GUILD_MEMBERS: 8,
@@ -33,7 +34,7 @@ function serializeGatewayMessage(row) {
     id: String(row.id),
     channel_id: String(row.channel_id),
     guild_id: row.guild_id == null ? null : String(row.guild_id),
-    author: {
+    author: row.webhook_id ? { id: String(row.webhook_id), username: String(row.webhook_username ?? row.webhook_name ?? 'Webhook'), global_name: null, discriminator: '0000', avatar: row.webhook_avatar ?? null, bot: true, system: false, flags: 0, public_flags: 0 } : {
       id: String(row.author_id),
       username: String(row.author_username ?? 'unknown'),
       global_name: row.author_global_name ?? null,
@@ -48,16 +49,21 @@ function serializeGatewayMessage(row) {
     timestamp: new Date(row.created_at).toISOString(),
     edited_timestamp: row.edited_at ? new Date(row.edited_at).toISOString() : null,
     tts: false,
-    mention_everyone: false,
-    mentions: [],
-    mention_roles: [],
-    attachments: [],
-    embeds: [],
+    mention_everyone: Boolean(row.mention_everyone),
+    mentions: row.mentions ?? [],
+    mention_roles: row.mention_roles ?? [],
+    attachments: row.attachments ?? [],
+    embeds: row.embeds ?? [],
     reactions: [],
     pinned: Boolean(row.pinned),
-    type: 0,
-    flags: 0,
-    components: [],
+    type: Number(row.message_type ?? 0),
+    message_reference: row.message_reference ?? null,
+    sticker_items: row.sticker_items ?? [],
+    allowed_mentions: row.allowed_mentions ?? null,
+    flags: Number(row.flags ?? 0),
+    components: row.components ?? [],
+    poll: row.poll ?? null,
+    webhook_id: row.webhook_id == null ? null : String(row.webhook_id),
   };
 }
 
@@ -72,10 +78,14 @@ export class OpenCordGateway {
     this.sessions = new Map();
     this.userSessions = new Map();
     this.presences = new Map();
+    this.customStatuses = new Map();
     this.messageSnapshot = new Map();
     this.maxKnownMessageId = 0n;
     this.pollTimer = null;
     this.polling = false;
+    this.gatewayEventPolling = false;
+    this.lastGatewayEventId = 0n;
+    this.voiceStates = new Map();
     this.cleanupTimer = null;
     this.guildPollTimer = null;
     this.guildPolling = false;
@@ -165,6 +175,10 @@ export class OpenCordGateway {
         this.updatePresence(connection, packet.d ?? {});
         return;
 
+      case OP.VOICE_STATE_UPDATE:
+        await this.updateVoiceState(connection, packet.d ?? {});
+        return;
+
       case OP.REQUEST_GUILD_MEMBERS:
         await this.requestGuildMembers(connection, packet.d ?? {});
         return;
@@ -193,6 +207,11 @@ export class OpenCordGateway {
     clearTimeout(connection.identifyTimeout);
 
     const ready = await this.repository.getReadyData(String(user.id));
+    if (typeof this.repository.getCustomStatus === 'function') {
+      const customStatus = await this.repository.getCustomStatus(String(user.id));
+      if (customStatus) this.customStatuses.set(String(user.id), customStatus);
+      else this.customStatuses.delete(String(user.id));
+    }
     const session = {
       id: randomUUID().replaceAll('-', ''),
       userId: String(user.id),
@@ -241,11 +260,8 @@ export class OpenCordGateway {
           },
       },
       notification_settings: { flags: 0 },
-      read_state: { entries: [], partial: false },
-      user_guild_settings: {
-          entries: [],
-          partial: false,
-      },
+      read_state: { entries: ready.readState ?? [], partial: false },
+      user_guild_settings: { entries: ready.userGuildSettings ?? [], partial: false },
       guild_join_requests: [],
       connected_accounts: [],
       country_code: 'US',
@@ -253,6 +269,7 @@ export class OpenCordGateway {
     });
 
     for (const guild of ready.guilds) {
+      guild.voice_states = [...(this.voiceStates.get(String(guild.id))?.values() ?? [])];
       this.dispatch(session, 'GUILD_CREATE', guild);
     }
 
@@ -391,10 +408,20 @@ export class OpenCordGateway {
   }
 
   presencePayload(userId, presence) {
+    const activities = [...(presence.activities ?? [])];
+    const customStatus = this.customStatuses.get(String(userId));
+    if (customStatus && !activities.some((activity) => Number(activity.type) === 4)) {
+      activities.push({
+        name: 'Custom Status',
+        type: 4,
+        ...(customStatus.text ? { state: customStatus.text } : {}),
+        ...(customStatus.emoji ? { emoji: { name: customStatus.emoji } } : {}),
+      });
+    }
     return {
       user: { id: String(userId) },
       status: presence.status,
-      activities: presence.activities ?? [],
+      activities: activities.slice(0, 10),
       since: presence.since ?? null,
       afk: Boolean(presence.afk),
       client_status: presence.client_status ?? { web: presence.status },
@@ -423,6 +450,74 @@ export class OpenCordGateway {
         const target = this.sessions.get(id);
         if (target) this.dispatch(target, 'PRESENCE_UPDATE', payload);
       }
+    }
+  }
+
+  async updateVoiceState(connection, data) {
+    const session = connection.session;
+    if (!session || typeof data.guild_id !== 'string') return;
+    const guildId = String(data.guild_id);
+    const channelId = data.channel_id == null ? null : String(data.channel_id);
+    if (!(await this.repository.isGuildMember(session.userId, guildId))) return;
+    if (channelId && !(await this.repository.isVoiceChannel(guildId, channelId))) return;
+
+    let guildStates = this.voiceStates.get(guildId);
+    if (!guildStates) this.voiceStates.set(guildId, guildStates = new Map());
+    if (typeof this.repository.setVoiceState === 'function') {
+      await this.repository.setVoiceState({ guildId, channelId, userId: session.userId, sessionId: session.id, selfDeaf: Boolean(data.self_deaf), selfMute: Boolean(data.self_mute), selfVideo: Boolean(data.self_video), selfStream: Boolean(data.self_stream) });
+    }
+    if (channelId === null) guildStates.delete(session.userId);
+    else guildStates.set(session.userId, {
+      guild_id: guildId,
+      channel_id: channelId,
+      user_id: session.userId,
+      session_id: session.id,
+      deaf: false,
+      mute: false,
+      self_deaf: Boolean(data.self_deaf),
+      self_mute: Boolean(data.self_mute),
+      self_stream: false,
+      self_video: false,
+      suppress: false,
+      request_to_speak_timestamp: null,
+    });
+
+    const payload = channelId === null
+      ? { guild_id: guildId, channel_id: null, user_id: session.userId, session_id: session.id }
+      : { ...guildStates.get(session.userId) };
+    const recipients = await this.repository.getGuildMemberIds(guildId);
+    await this.broadcastUsers(recipients, 'VOICE_STATE_UPDATE', payload);
+  }
+
+  async pollGatewayEvents() {
+    if (this.gatewayEventPolling || typeof this.repository.getGatewayEvents !== 'function') return;
+    this.gatewayEventPolling = true;
+    try {
+      const rows = await this.repository.getGatewayEvents(this.lastGatewayEventId.toString(), 250);
+      for (const row of rows) {
+        this.lastGatewayEventId = BigInt(row.id);
+        let recipients = [];
+        let data = {};
+        try { recipients = JSON.parse(row.recipients_json); } catch { /* malformed outbox row */ }
+        try { data = JSON.parse(row.event_json); } catch { /* malformed outbox row */ }
+        if (!Array.isArray(recipients) || !data || typeof data !== 'object') continue;
+        if (String(row.event_name) === 'CUSTOM_STATUS_UPDATE') {
+          const userId = String(data.user_id ?? '');
+          if (userId && typeof this.repository.getCustomStatus === 'function') {
+            const customStatus = await this.repository.getCustomStatus(userId);
+            if (customStatus) this.customStatuses.set(userId, customStatus);
+            else this.customStatuses.delete(userId);
+            const presence = this.presences.get(userId);
+            if (presence) await this.broadcastPresence(userId, presence);
+          }
+          continue;
+        }
+        await this.broadcastUsers(recipients, String(row.event_name), data);
+      }
+    } catch (error) {
+      logger.warn('Gateway event queue polling failed', { error: error.message });
+    } finally {
+      this.gatewayEventPolling = false;
     }
   }
 
@@ -523,8 +618,13 @@ export class OpenCordGateway {
     this.pollTimer.unref?.();
     this.cleanupTimer = setInterval(() => this.cleanupExpiredSessions(), 10000);
     this.cleanupTimer.unref?.();
-    this.guildPollTimer = setInterval(() => void this.pollGuildMemberships(), 3000);
+    this.guildPollTimer = setInterval(() => void this.pollGuildMemberships(), 1500);
     this.guildPollTimer.unref?.();
+    if (typeof this.repository.getLatestGatewayEventId === 'function') {
+      this.lastGatewayEventId = BigInt(await this.repository.getLatestGatewayEventId());
+    }
+    this.gatewayEventTimer = setInterval(() => void this.pollGatewayEvents(), 250);
+    this.gatewayEventTimer.unref?.();
   }
 
   async pollGuildMemberships() {
@@ -570,12 +670,21 @@ export class OpenCordGateway {
     }
   }
 
-  cleanupExpiredSessions() {
+  async cleanupExpiredSessions() {
     const now = Date.now();
     for (const [id, session] of this.sessions) {
       if (session.ws === null && session.detachedAt !== null && now - session.detachedAt > this.settings.sessionTtlMs) {
         this.sessions.delete(id);
         this.removeUserSession(session.userId, id);
+        if (typeof this.repository.clearVoiceSession === 'function') {
+          const removedVoiceStates = await this.repository.clearVoiceSession(id);
+          for (const state of removedVoiceStates) {
+            const guildStates = this.voiceStates.get(state.guildId);
+            guildStates?.delete(state.userId);
+            const recipients = await this.repository.getGuildMemberIds(state.guildId);
+            await this.broadcastUsers(recipients, 'VOICE_STATE_UPDATE', { guild_id: state.guildId, channel_id: null, user_id: state.userId, session_id: id });
+          }
+        }
       }
     }
   }
@@ -584,6 +693,7 @@ export class OpenCordGateway {
     clearInterval(this.pollTimer);
     clearInterval(this.cleanupTimer);
     clearInterval(this.guildPollTimer);
+    clearInterval(this.gatewayEventTimer);
     for (const session of this.sessions.values()) {
       if (session.ws?.readyState === 1) session.ws.close(1001, 'Gateway shutting down');
     }

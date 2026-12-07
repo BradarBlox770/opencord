@@ -4,11 +4,23 @@ declare(strict_types=1);
 use opencord\Community;
 use opencord\DiscordSerializer;
 use opencord\MediaStorage;
+use opencord\UserProfile;
 use opencord\authentication;
 use opencord\response;
 use opencord\router;
 
 return static function (router $router): void {
+    $queueGuildEvent = static function (string $guildId, string $eventName, array $data): void {
+        global $db;
+        $rows = $db->table('guild_members')->where('guild_id', $guildId)->get();
+        $recipients = array_values(array_unique(array_map(static fn ($row): string => (string)$row->user_id, $rows)));
+        if (!$recipients) return;
+        $db->table('gateway_events')->insert([
+            'recipients_json' => json_encode($recipients), 'event_name' => $eventName,
+            'event_json' => json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+    };
     $router->get('/api/v9/users/search', static function (): void {
         $user = authentication::requireUser();
         $queryText = trim((string)($_GET['query'] ?? $_GET['q'] ?? ''));
@@ -52,14 +64,7 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         response::json([
             'user' => authentication::serializeUser($user),
-            'user_profile' => [
-                'bio' => $user->bio ?? null,
-                'pronouns' => $user->pronouns ?? null,
-                'accent_color' => isset($user->accent_color) ? (int)$user->accent_color : null,
-                'banner' => $user->banner ?? null,
-                'premium_type' => 0,
-                'flags' => 0,
-            ],
+            'user_profile' => UserProfile::payload($user),
             'connected_accounts' => [],
             'mutual_guilds' => [],
             'mutual_friends' => [],
@@ -88,14 +93,7 @@ return static function (router $router): void {
 
         response::json([
             'user' => authentication::serializeUser($target),
-            'user_profile' => [
-                'bio' => $target->bio ?? null,
-                'pronouns' => $target->pronouns ?? null,
-                'accent_color' => isset($target->accent_color) ? (int)$target->accent_color : null,
-                'banner' => $target->banner ?? null,
-                'premium_type' => 0,
-                'flags' => 0,
-            ],
+            'user_profile' => UserProfile::payload($target),
             'connected_accounts' => [],
             'mutual_guilds' => $mutualGuilds,
             'mutual_friends' => [],
@@ -115,50 +113,38 @@ return static function (router $router): void {
     $router->patch('/api/v9/users/@me/profile', static function (): void {
         $user = authentication::requireUser();
         $body = response::body();
-        $updates = [];
-        foreach (['bio' => 190, 'pronouns' => 40] as $field => $limit) {
-            if (array_key_exists($field, $body)) {
-                $value = $body[$field] === null ? null : trim((string)$body[$field]);
-                if ($value !== null && mb_strlen($value) > $limit) {
-                    response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
-                }
-                $updates[$field] = $value === '' ? null : $value;
-            }
-        }
-        if (array_key_exists('accent_color', $body)) {
-            $color = $body['accent_color'];
-            if ($color !== null && (!is_numeric($color) || (int)$color < 0 || (int)$color > 16777215)) {
-                response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
-            }
-            $updates['accent_color'] = $color === null ? null : (int)$color;
-        }
-        if (array_key_exists('banner', $body)) {
-            if ($body['banner'] === null || $body['banner'] === '') {
-                $updates['banner'] = null;
-            } else {
-                try {
-                    $updates['banner'] = MediaStorage::storeDataUri((string)$body['banner'], 'banner', (string)$user->id);
-                } catch (InvalidArgumentException $exception) {
-                    response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
-                }
-            }
-        }
-
         global $db;
+        try {
+            $updates = UserProfile::apply($user, $body);
+        } catch (\InvalidArgumentException $exception) {
+            response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
+        }
         if ($updates) {
             $db->table('users')->where('id', $user->id)->update($updates);
         }
         $fresh = $db->table('users')->where('id', $user->id)->first();
+        if ($updates) {
+            $db->table('gateway_events')->insert([
+                'recipients_json' => json_encode([(string)$user->id]),
+                'event_name' => 'USER_UPDATE',
+                'event_json' => json_encode(authentication::serializeUser($fresh), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            if (array_key_exists('status_text', $updates) || array_key_exists('status_emoji', $updates)) {
+                $db->table('gateway_events')->insert([
+                    'recipients_json' => json_encode([(string)$user->id]),
+                    'event_name' => 'CUSTOM_STATUS_UPDATE',
+                    'event_json' => json_encode(['user_id' => (string)$user->id], JSON_UNESCAPED_SLASHES),
+                    'created_at' => date('Y-m-d H:i:s'),
+                ]);
+            }
+        }
         response::json([
             'user' => authentication::serializeUser($fresh),
-            'user_profile' => [
-                'bio' => $fresh->bio ?? null,
-                'pronouns' => $fresh->pronouns ?? null,
-                'accent_color' => isset($fresh->accent_color) ? (int)$fresh->accent_color : null,
-                'banner' => $fresh->banner ?? null,
-                'premium_type' => 0,
-                'flags' => 0,
-            ],
+            'user_profile' => UserProfile::payload($fresh),
+            'connected_accounts' => [],
+            'mutual_guilds' => [],
+            'mutual_friends' => [],
         ]);
     });
 
@@ -313,11 +299,22 @@ return static function (router $router): void {
                 ->where('user_id', $params['user_id'])
                 ->update(['nick' => $nick === '' ? null : $nick]);
         }
+        if (array_key_exists('communication_disabled_until', $body)) {
+            Community::requirePermission($actorMembership, 1099511627776);
+            $until = $body['communication_disabled_until'] === null ? null : strtotime((string)$body['communication_disabled_until']);
+            if ($until !== null && ($until === false || $until > time() + 2419200 || $until < time())) {
+                response::json(['message' => 'Timeout must be a future time within 28 days', 'code' => 50035], 400);
+            }
+            $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $params['user_id'])
+                ->update(['communication_disabled_until' => $until === null ? null : date('Y-m-d H:i:s', $until)]);
+        }
         $fresh = $db->table('guild_members')
             ->where('guild_id', $guild->id)
             ->where('user_id', $params['user_id'])
             ->first();
-        response::json(Community::member($fresh, (string)$guild->id));
+        $memberPayload = Community::member($fresh, (string)$guild->id);
+        $queueGuildEvent((string)$guild->id, 'GUILD_MEMBER_UPDATE', $memberPayload + ['guild_id' => (string)$guild->id]);
+        response::json($memberPayload);
     });
 
     $router->delete('/api/v9/guilds/{guild_id}/members/{user_id}', static function (array $params): void {
@@ -339,8 +336,10 @@ return static function (router $router): void {
             Community::requirePermission($actorMembership, 2);
             Community::requireCanManageMember((string)$guild->id, $actorMembership, $targetMembership);
         }
+        $removedUser = $db->table('users')->where('id', $params['user_id'])->first();
         $db->table('guild_member_roles')->where('guild_id', $guild->id)->where('user_id', $params['user_id'])->delete();
         $db->table('guild_members')->where('guild_id', $guild->id)->where('user_id', $params['user_id'])->delete();
+        if ($removedUser) $queueGuildEvent((string)$guild->id, 'GUILD_MEMBER_REMOVE', ['guild_id' => (string)$guild->id, 'user' => authentication::serializeUser($removedUser)]);
         $db->table('guilds')->where('id', $guild->id)->update(['member_count' => max(1, (int)$guild->member_count - 1)]);
         http_response_code(204);
         exit;
@@ -379,7 +378,9 @@ return static function (router $router): void {
             }
             $db->table('guild_roles')->where('id', $role->id)->update(['position' => $position]);
         }
-        response::json(Community::roles((string)$params['guild_id']));
+        $roles = Community::roles((string)$params['guild_id']);
+        foreach ($roles as $roleData) $queueGuildEvent((string)$params['guild_id'], 'GUILD_ROLE_UPDATE', ['guild_id' => (string)$params['guild_id'], 'role' => $roleData]);
+        response::json($roles);
     });
 
     $router->post('/api/v9/guilds/{guild_id}/roles', static function (array $params): void {
@@ -420,7 +421,9 @@ return static function (router $router): void {
         if (!$role) {
             response::json(['message' => 'Role creation failed', 'code' => 0], 500);
         }
-        response::json(Community::role($role), 201);
+        $roleData = Community::role($role);
+        $queueGuildEvent((string)$params['guild_id'], 'GUILD_ROLE_CREATE', ['guild_id' => (string)$params['guild_id'], 'role' => $roleData]);
+        response::json($roleData, 201);
     });
 
     $router->patch('/api/v9/guilds/{guild_id}/roles/{role_id}', static function (array $params): void {
@@ -462,7 +465,9 @@ return static function (router $router): void {
             $db->table('guild_roles')->where('id', $role->id)->update($updates);
         }
         $fresh = $db->table('guild_roles')->where('id', $role->id)->first();
-        response::json(Community::role($fresh));
+        $roleData = Community::role($fresh);
+        $queueGuildEvent((string)$params['guild_id'], 'GUILD_ROLE_UPDATE', ['guild_id' => (string)$params['guild_id'], 'role' => $roleData]);
+        response::json($roleData);
     });
 
     $router->delete('/api/v9/guilds/{guild_id}/roles/{role_id}', static function (array $params): void {
@@ -478,6 +483,7 @@ return static function (router $router): void {
         $db->table('guild_member_roles')->where('guild_id', $params['guild_id'])->where('role_id', $role->id)->delete();
         $db->table('channel_permission_overwrites')->where('target_type', 0)->where('target_id', $role->id)->delete();
         $db->table('guild_roles')->where('id', $role->id)->delete();
+        $queueGuildEvent((string)$params['guild_id'], 'GUILD_ROLE_DELETE', ['guild_id' => (string)$params['guild_id'], 'role_id' => (string)$role->id]);
         http_response_code(204);
         exit;
     });
@@ -506,6 +512,8 @@ return static function (router $router): void {
                 'role_id' => $params['role_id'],
             ]);
         }
+        $freshMember = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $params['user_id'])->first();
+        $queueGuildEvent((string)$params['guild_id'], 'GUILD_MEMBER_UPDATE', Community::member($freshMember, (string)$params['guild_id']) + ['guild_id' => (string)$params['guild_id']]);
         http_response_code(204);
         exit;
     });
@@ -528,6 +536,8 @@ return static function (router $router): void {
             ->where('user_id', $params['user_id'])
             ->where('role_id', $params['role_id'])
             ->delete();
+        $freshMember = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $params['user_id'])->first();
+        $queueGuildEvent((string)$params['guild_id'], 'GUILD_MEMBER_UPDATE', Community::member($freshMember, (string)$params['guild_id']) + ['guild_id' => (string)$params['guild_id']]);
         http_response_code(204);
         exit;
     });
@@ -686,6 +696,8 @@ return static function (router $router): void {
         Community::requirePermission($membership, 4);
         global $db;
         $db->table('guild_bans')->where('guild_id', $params['guild_id'])->where('user_id', $params['user_id'])->delete();
+        $unbannedUser = $db->table('users')->where('id', $params['user_id'])->first();
+        if ($unbannedUser) $queueGuildEvent((string)$params['guild_id'], 'GUILD_BAN_REMOVE', ['guild_id' => (string)$params['guild_id'], 'user' => authentication::serializeUser($unbannedUser)]);
         http_response_code(204);
         exit;
     });

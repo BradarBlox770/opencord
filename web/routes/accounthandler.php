@@ -4,8 +4,17 @@ declare(strict_types=1);
 use opencord\authentication;
 use opencord\response;
 use opencord\router;
+use opencord\UserProfile;
 
 return static function (router $router): void {
+    $queueUserEvent = static function (string $userId, string $eventName, array $data): void {
+        global $db;
+        $db->table('gateway_events')->insert([
+            'recipients_json' => json_encode([(string)$userId]), 'event_name' => $eventName,
+            'event_json' => json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+    };
     $router->get('/api/v9/users/@me/settings', static function (): void {
         $user = authentication::requireUser();
         global $db;
@@ -77,7 +86,7 @@ return static function (router $router): void {
         response::json($settings);
     });
 
-    $applyRelationship = static function (object $user, string $targetId, int $requestedType): array {
+    $applyRelationship = static function (object $user, string $targetId, int $requestedType) use ($queueUserEvent): array {
         global $db;
         if (!ctype_digit($targetId) || (string)$user->id === $targetId) {
             response::json(['message' => 'Invalid relationship target', 'code' => 50035], 400);
@@ -150,10 +159,21 @@ return static function (router $router): void {
             response::json(['message' => 'Unsupported relationship type', 'code' => 50035], 400);
         }
 
+        $currentAfter = $db->table('relationships')->where('user_id', $user->id)->where('target_id', $targetId)->first();
+        if ($currentAfter) $queueUserEvent((string)$user->id, 'RELATIONSHIP_ADD', [
+            'id' => (string)$target->id, 'type' => (int)$currentAfter->type,
+            'nickname' => $currentAfter->nickname ?? null, 'user' => authentication::serializeUser($target),
+        ]);
+        $reverseAfter = $db->table('relationships')->where('user_id', $targetId)->where('target_id', $user->id)->first();
+        if ($requestedType === 2) $queueUserEvent($targetId, 'RELATIONSHIP_REMOVE', ['id' => (string)$user->id, 'type' => 1]);
+        if ($reverseAfter && (int)$reverseAfter->type !== 2) $queueUserEvent($targetId, 'RELATIONSHIP_ADD', [
+            'id' => (string)$user->id, 'type' => (int)$reverseAfter->type,
+            'nickname' => $reverseAfter->nickname ?? null, 'user' => authentication::serializeUser($user),
+        ]);
         return [
             'id' => (string)$target->id,
-            'type' => $type,
-            'nickname' => null,
+            'type' => $currentAfter ? (int)$currentAfter->type : $type,
+            'nickname' => $currentAfter->nickname ?? null,
             'user' => authentication::serializeUser($target)
         ];
     };
@@ -162,19 +182,37 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         global $db;
         $relationships = $db->table('relationships')->where('user_id', $user->id)->get();
-        $result = [];
+        $resultById = [];
         foreach ($relationships as $relationship) {
             $target = $db->table('users')->where('id', $relationship->target_id)->first();
-            if (!$target || (int)$target->disabled === 1) {
-                continue;
-            }
-            $result[] = [
+            if (!$target || (int)$target->disabled === 1) continue;
+            $resultById[(string)$target->id] = [
                 'id' => (string)$target->id,
                 'type' => (int)$relationship->type,
                 'nickname' => $relationship->nickname ?? null,
-                'user' => authentication::serializeUser($target)
+                'user' => authentication::serializeUser($target),
             ];
         }
+
+        // Repair/normalize one-sided legacy friendships. Some imported databases
+        // only stored the relationship on the other user's row; the client still
+        // needs to see that accepted friendship in its own relationship list.
+        $incoming = $db->table('relationships')->where('target_id', $user->id)->whereIn('type', [1, 3, 4])->get();
+        foreach ($incoming as $relationship) {
+            $targetId = (string)$relationship->user_id;
+            if (isset($resultById[$targetId])) continue;
+            $target = $db->table('users')->where('id', $targetId)->first();
+            if (!$target || (int)$target->disabled === 1) continue;
+            $incomingType = match ((int)$relationship->type) { 4 => 3, 3 => 4, default => 1 };
+            $resultById[$targetId] = [
+                'id' => $targetId,
+                'type' => $incomingType,
+                'nickname' => null,
+                'user' => authentication::serializeUser($target),
+            ];
+        }
+        $result = array_values($resultById);
+        usort($result, static fn (array $a, array $b): int => strcmp((string)$a['id'], (string)$b['id']));
         response::json($result);
     });
 
@@ -185,7 +223,7 @@ return static function (router $router): void {
         response::json($applyRelationship($user, (string)$params['target_id'], $type));
     });
 
-    $router->patch('/api/v9/users/@me/relationships/{target_id}', static function (array $params): void {
+    $router->patch('/api/v9/users/@me/relationships/{target_id}', static function (array $params) use ($queueUserEvent): void {
         $user = authentication::requireUser();
         $body = response::body();
         if (!array_key_exists('nickname', $body)) {
@@ -211,12 +249,14 @@ return static function (router $router): void {
         if (!$target || (int)$target->disabled === 1) {
             response::notFound();
         }
-        response::json([
+        $payload = [
             'id' => (string)$target->id,
             'type' => (int)$relationship->type,
             'nickname' => $nickname === '' ? null : $nickname,
             'user' => authentication::serializeUser($target)
-        ]);
+        ];
+        $queueUserEvent((string)$user->id, 'RELATIONSHIP_UPDATE', $payload);
+        response::json($payload);
     });
 
     $router->post('/api/v9/users/@me/relationships', static function () use ($applyRelationship): void {
@@ -244,17 +284,23 @@ return static function (router $router): void {
     });
 
     // The Web client uses DELETE on the collection to clear incoming requests.
-    $router->delete('/api/v9/users/@me/relationships', static function (): void {
+    $router->delete('/api/v9/users/@me/relationships', static function () use ($queueUserEvent): void {
         $user = authentication::requireUser();
         global $db;
         $relationshipType = isset($_GET['relationship_type']) ? (int)$_GET['relationship_type'] : 3;
         if ($relationshipType === 3) {
+            $incoming = $db->table('relationships')->where('user_id', $user->id)->where('type', 3)->get();
+            foreach ($incoming as $relationship) {
+                $queueUserEvent((string)$user->id, 'RELATIONSHIP_REMOVE', ['id' => (string)$relationship->target_id, 'type' => 3]);
+                $queueUserEvent((string)$relationship->target_id, 'RELATIONSHIP_REMOVE', ['id' => (string)$user->id, 'type' => 4]);
+                $db->table('relationships')->where('user_id', $relationship->target_id)->where('target_id', $user->id)->where('type', 4)->delete();
+            }
             $db->table('relationships')->where('user_id', $user->id)->where('type', 3)->delete();
         }
         response::json(new stdClass());
     });
 
-    $router->delete('/api/v9/users/@me/relationships/{target_id}', static function (array $params): void {
+    $router->delete('/api/v9/users/@me/relationships/{target_id}', static function (array $params) use ($queueUserEvent): void {
         $user = authentication::requireUser();
         global $db;
         $targetId = (string)$params['target_id'];
@@ -268,7 +314,9 @@ return static function (router $router): void {
                     ->where('target_id', $user->id)
                     ->whereIn('type', [1, 3, 4])
                     ->delete();
+                $queueUserEvent($targetId, 'RELATIONSHIP_REMOVE', ['id' => (string)$user->id, 'type' => match ($currentType) { 3 => 4, 4 => 3, default => 1 }]);
             }
+            $queueUserEvent((string)$user->id, 'RELATIONSHIP_REMOVE', ['id' => $targetId, 'type' => $currentType]);
         }
         http_response_code(204);
         exit;
@@ -300,37 +348,10 @@ return static function (router $router): void {
             $updates['username'] = $username;
         }
 
-        foreach (['bio' => 190, 'pronouns' => 40] as $field => $maximum) {
-            if (array_key_exists($field, $body)) {
-                $value = $body[$field] === null ? null : trim((string)$body[$field]);
-                if ($value !== null && mb_strlen($value) > $maximum) {
-                    response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
-                }
-                $updates[$field] = ($value === '') ? null : $value;
-            }
-        }
-
-        if (array_key_exists('accent_color', $body)) {
-            $color = $body['accent_color'];
-            if ($color !== null && (!is_numeric($color) || (int)$color < 0 || (int)$color > 16777215)) {
-                response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
-            }
-            $updates['accent_color'] = $color === null ? null : (int)$color;
-        }
-
-        foreach (['avatar' => 'avatar', 'banner' => 'banner'] as $field => $kind) {
-            if (!array_key_exists($field, $body)) {
-                continue;
-            }
-            if ($body[$field] === null || $body[$field] === '') {
-                $updates[$field] = null;
-                continue;
-            }
-            try {
-                $updates[$field] = \opencord\MediaStorage::storeDataUri((string)$body[$field], $kind, (string)$user->id);
-            } catch (\InvalidArgumentException $exception) {
-                response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
-            }
+        try {
+            $updates = array_replace($updates, UserProfile::apply($user, $body));
+        } catch (\InvalidArgumentException $exception) {
+            response::json(['message' => $exception->getMessage(), 'code' => 50035], 400);
         }
 
         if (!$updates) {
@@ -339,6 +360,20 @@ return static function (router $router): void {
 
         $db->table('users')->where('id', $user->id)->update($updates);
         $fresh = $db->table('users')->where('id', $user->id)->first();
+        $db->table('gateway_events')->insert([
+            'recipients_json' => json_encode([(string)$user->id]),
+            'event_name' => 'USER_UPDATE',
+            'event_json' => json_encode(authentication::serializeUser($fresh), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+        if (array_key_exists('status_text', $updates) || array_key_exists('status_emoji', $updates)) {
+            $db->table('gateway_events')->insert([
+                'recipients_json' => json_encode([(string)$user->id]),
+                'event_name' => 'CUSTOM_STATUS_UPDATE',
+                'event_json' => json_encode(['user_id' => (string)$user->id], JSON_UNESCAPED_SLASHES),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+        }
         response::json(authentication::serializeUser($fresh, true));
     });
 

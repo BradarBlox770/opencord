@@ -1,0 +1,273 @@
+<?php
+declare(strict_types=1);
+
+use opencord\authentication;
+use opencord\Community;
+use opencord\DiscordSerializer;
+use opencord\response;
+use opencord\router;
+
+return static function (router $router): void {
+    $queueEvent = static function (array $recipients, string $event, array $data): void {
+        global $db;
+        $recipients = array_values(array_unique(array_filter(array_map('strval', $recipients))));
+        if (!$recipients) return;
+        $db->table('gateway_events')->insert([
+            'recipients_json' => json_encode($recipients, JSON_UNESCAPED_SLASHES),
+            'event_name' => $event,
+            'event_json' => json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
+    };
+
+    $channelAudience = static function (object $channel): array {
+        global $db;
+        if ($channel->guild_id !== null) {
+            return array_map(static fn ($row): string => (string)$row->user_id,
+                $db->table('guild_members')->where('guild_id', $channel->guild_id)->get());
+        }
+        return array_map(static fn ($row): string => (string)$row->user_id,
+            $db->table('channel_recipients')->where('channel_id', $channel->id)->where('hidden', 0)->get());
+    };
+
+    $router->post('/api/v9/channels/{channel_id}/messages/{message_id}/crosspost', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser(); $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        if ((int)$channel->type !== 5) response::json(['message' => 'Crossposting is only available in announcement channels', 'code' => 50024], 400);
+        if (!DiscordSerializer::canSendMessage($channel, $user)) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        global $db; $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first(); if (!$message) response::notFound();
+        $flags = (int)($message->flags ?? 0) | 1;
+        $db->table('messages')->where('id', $message->id)->update(['flags' => $flags]);
+        $fresh = $db->table('messages')->where('id', $message->id)->first(); $serialized = DiscordSerializer::message($fresh, (string)$user->id);
+        $queueEvent($channelAudience($channel), 'MESSAGE_UPDATE', $serialized);
+        response::json($serialized);
+    });
+
+    $router->get('/api/v9/channels/{channel_id}/pins', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $rows = $db->table('messages')->where('channel_id', $channel->id)->where('pinned', 1)->orderBy('pinned_at', 'desc')->limit(250)->get();
+        $messages = [];
+        foreach ($rows as $row) {
+            $message = DiscordSerializer::message($row, (string)$user->id);
+            if ($message !== null) $messages[] = $message;
+        }
+        response::json($messages);
+    });
+
+    $router->put('/api/v9/channels/{channel_id}/pins/{message_id}', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $membership = $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $user->id)->first();
+            if (!$membership || (!Community::hasPermission($membership, 8192) && !Community::hasPermission($membership, 8))) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        if (!(bool)$message->pinned) {
+            $existingPins = $db->table('messages')->where('channel_id', $channel->id)->where('pinned', 1)->get();
+            if (count($existingPins) >= 250) {
+                response::json(['message' => 'Maximum number of pinned messages reached', 'code' => 30003], 400);
+            }
+            $db->table('messages')->where('id', $message->id)->update(['pinned' => 1, 'pinned_at' => gmdate('Y-m-d H:i:s')]);
+            $queueEvent($channelAudience($channel), 'CHANNEL_PINS_UPDATE', [
+                'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+                'channel_id' => (string)$channel->id,
+                'last_pin_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z'),
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/pins/{message_id}', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $membership = $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $user->id)->first();
+            if (!$membership || (!Community::hasPermission($membership, 8192) && !Community::hasPermission($membership, 8))) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        if ((bool)$message->pinned) {
+            $db->table('messages')->where('id', $message->id)->update(['pinned' => 0, 'pinned_at' => null]);
+            $latestPin = $db->table('messages')->where('channel_id', $channel->id)->where('pinned', 1)->orderBy('pinned_at', 'desc')->first();
+            $lastPinTimestamp = $latestPin && $latestPin->pinned_at ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$latestPin->pinned_at . ' UTC')) : null;
+            $queueEvent($channelAudience($channel), 'CHANNEL_PINS_UPDATE', [
+                'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+                'channel_id' => (string)$channel->id,
+                'last_pin_timestamp' => $lastPinTimestamp,
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
+    $router->post('/api/v9/channels/{channel_id}/typing', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        if (!DiscordSerializer::canSendMessage($channel, $user)) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
+        $queueEvent($channelAudience($channel), 'TYPING_START', [
+            'channel_id' => (string)$channel->id,
+            'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+            'user_id' => (string)$user->id,
+            'timestamp' => time(),
+        ]);
+        http_response_code(204); exit;
+    });
+
+    $router->put('/api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        $emojiKey = (string)$params['emoji'];
+        if ($emojiKey === '' || mb_strlen($emojiKey) > 128) response::json(['message' => 'Invalid emoji', 'code' => 50035], 400);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $existingEmoji = $db->table('message_reactions')->where('message_id', $message->id)->where('emoji_key', $emojiKey)->first();
+            $permissions = DiscordSerializer::effectiveChannelPermissions($channel, $user);
+            if (($permissions & 8) !== 8 && ($permissions & 64) !== 64 && !$existingEmoji) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        $existing = $db->table('message_reactions')->where('message_id', $message->id)->where('user_id', $user->id)->where('emoji_key', $emojiKey)->first();
+        if (!$existing) {
+            $db->table('message_reactions')->insert([
+                'message_id' => $message->id,
+                'channel_id' => $channel->id,
+                'guild_id' => $channel->guild_id,
+                'user_id' => $user->id,
+                'emoji_key' => $emojiKey,
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            $emojiParts = explode(':', $emojiKey, 2);
+            $emoji = count($emojiParts) === 2 ? ['id' => $emojiParts[1], 'name' => $emojiParts[0]] : ['id' => null, 'name' => $emojiKey];
+            $queueEvent($channelAudience($channel), 'MESSAGE_REACTION_ADD', [
+                'user_id' => (string)$user->id,
+                'channel_id' => (string)$channel->id,
+                'message_id' => (string)$message->id,
+                'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+                'member' => null,
+                'emoji' => $emoji,
+                'burst' => false,
+                'type' => 0,
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $emojiKey = (string)$params['emoji'];
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $deleted = $db->table('message_reactions')->where('message_id', $message->id)->where('user_id', $user->id)->where('emoji_key', $emojiKey)->delete();
+        if ($deleted) {
+            $parts = explode(':', $emojiKey, 2);
+            $queueEvent($channelAudience($channel), 'MESSAGE_REACTION_REMOVE', [
+                'user_id' => (string)$user->id, 'channel_id' => (string)$channel->id,
+                'message_id' => (string)$message->id,
+                'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+                'emoji' => count($parts) === 2 ? ['id' => $parts[1], 'name' => $parts[0]] : ['id' => null, 'name' => $emojiKey],
+                'burst' => false, 'type' => 0,
+            ]);
+        }
+        http_response_code(204); exit;
+    });
+
+
+    $router->delete('/api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $membership = $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $user->id)->first();
+            if (!$membership || (!Community::hasPermission($membership, 8192) && !Community::hasPermission($membership, 8))) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        $emojiKey = (string)$params['emoji'];
+        $db->table('message_reactions')->where('message_id', $message->id)->where('emoji_key', $emojiKey)->delete();
+        $parts = explode(':', $emojiKey, 2);
+        $queueEvent($channelAudience($channel), 'MESSAGE_REACTION_REMOVE_EMOJI', [
+            'channel_id' => (string)$channel->id,
+            'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+            'message_id' => (string)$message->id,
+            'emoji' => count($parts) === 2 ? ['id' => $parts[1], 'name' => $parts[0]] : ['id' => null, 'name' => $emojiKey],
+            'burst' => false,
+            'type' => 0,
+        ]);
+        http_response_code(204); exit;
+    });
+
+    $router->delete('/api/v9/channels/{channel_id}/messages/{message_id}/reactions', static function (array $params) use ($channelAudience, $queueEvent): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        if ($channel->guild_id !== null) {
+            $membership = $db->table('guild_members')->where('guild_id', $channel->guild_id)->where('user_id', $user->id)->first();
+            if (!$membership || (!Community::hasPermission($membership, 8192) && !Community::hasPermission($membership, 8))) {
+                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+            }
+        }
+        $db->table('message_reactions')->where('message_id', $message->id)->delete();
+        $queueEvent($channelAudience($channel), 'MESSAGE_REACTION_REMOVE_ALL', [
+            'channel_id' => (string)$channel->id,
+            'guild_id' => $channel->guild_id === null ? null : (string)$channel->guild_id,
+            'message_id' => (string)$message->id,
+        ]);
+        http_response_code(204); exit;
+    });
+
+    $router->get('/api/v9/guilds/{guild_id}/threads/active', static function (array $params): void {
+        $user = authentication::requireUser();
+        global $db;
+        $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
+        if (!$membership) response::notFound();
+        $rows = $db->table('channels')->where('guild_id', $params['guild_id'])->whereNotNull('parent_id')->where('archived', 0)->orderBy('id', 'desc')->get();
+        $threads = []; $members = [];
+        foreach ($rows as $thread) {
+            $threads[] = DiscordSerializer::channel($thread);
+            $threadMembers = $db->table('thread_members')->where('channel_id', $thread->id)->get();
+            foreach ($threadMembers as $threadMember) $members[] = [
+                'id' => (string)$thread->id,
+                'user_id' => (string)$threadMember->user_id,
+                'join_timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$threadMember->joined_at)),
+                'flags' => (int)$threadMember->flags,
+            ];
+        }
+        response::json(['threads' => $threads, 'members' => $members]);
+    });
+
+    $router->get('/api/v9/channels/{channel_id}/messages/{message_id}/reactions/{emoji}', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $params['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $emojiKey = (string)$params['emoji'];
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 25)));
+        $query = $db->table('message_reactions')->where('message_id', $message->id)->where('emoji_key', $emojiKey);
+        if (!empty($_GET['after'])) $query->where('user_id', '>', (string)$_GET['after']);
+        $rows = $query->orderBy('user_id', 'asc')->limit($limit)->get();
+        $users = [];
+        foreach ($rows as $row) {
+            $target = $db->table('users')->where('id', $row->user_id)->first();
+            if ($target) $users[] = authentication::serializeUser($target);
+        }
+        response::json($users);
+    });
+};

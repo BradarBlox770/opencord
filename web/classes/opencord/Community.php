@@ -192,7 +192,7 @@ final class Community
             'mute' => false,
             'pending' => false,
             'flags' => 0,
-            'communication_disabled_until' => null,
+            'communication_disabled_until' => !empty($membership->communication_disabled_until) ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$membership->communication_disabled_until)) : null,
         ];
     }
 

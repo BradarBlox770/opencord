@@ -102,26 +102,49 @@ return static function (router $router): void {
     $router->get('/api/v9/users/@me/guilds', static function (): void {
         $user = authentication::requireUser();
         global $db;
+
+        // Older imports sometimes contain the guild owner but no guild_members
+        // row. Discord treats the owner as a member, so repair that invariant
+        // before serving either the REST guild list or the Gateway READY payload.
+        $ownedGuilds = $db->table('guilds')->where('owner_id', $user->id)->get();
+        foreach ($ownedGuilds as $ownedGuild) {
+            $ownerMembership = $db->table('guild_members')->where('guild_id', $ownedGuild->id)->where('user_id', $user->id)->first();
+            if (!$ownerMembership) {
+                $db->table('guild_members')->insert([
+                    'guild_id' => $ownedGuild->id,
+                    'user_id' => $user->id,
+                    'is_owner' => 1,
+                    'permissions' => 8,
+                    'joined_at' => $ownedGuild->created_at ?? date('Y-m-d H:i:s'),
+                ]);
+            } elseif (!(bool)$ownerMembership->is_owner) {
+                $db->table('guild_members')->where('guild_id', $ownedGuild->id)->where('user_id', $user->id)->update(['is_owner' => 1, 'permissions' => 8]);
+            }
+        }
+
         $memberships = $db->table('guild_members')->where('user_id', $user->id)->get();
         $guilds = [];
-
         foreach ($memberships as $membership) {
             $guild = $db->table('guilds')->where('id', $membership->guild_id)->first();
-            if (!$guild) {
-                continue;
-            }
+            if (!$guild) continue;
+            $isOwner = (bool)$membership->is_owner || (string)$guild->owner_id === (string)$user->id;
+            $features = json_decode((string)($guild->features_json ?? '[]'), true);
             $guilds[] = [
                 'id' => (string)$guild->id,
                 'name' => (string)$guild->name,
                 'icon' => $guild->icon,
-                'owner' => (bool)$membership->is_owner,
-                'permissions' => (string)$membership->permissions,
-                'features' => [],
+                'owner' => $isOwner,
+                'permissions' => (string)($isOwner ? 8 : $membership->permissions),
+                'features' => is_array($features) ? array_values(array_filter($features, 'is_string')) : [],
                 'approximate_member_count' => (int)$guild->member_count,
-                'approximate_presence_count' => 0
+                'approximate_presence_count' => 0,
             ];
         }
-        response::json($guilds);
+        usort($guilds, static fn (array $a, array $b): int => strcmp($a['id'], $b['id']));
+        $limit = max(1, min(200, (int)($_GET['limit'] ?? 200)));
+        if (!empty($_GET['after'])) $guilds = array_values(array_filter($guilds, static fn (array $g): bool => strcmp($g['id'], (string)$_GET['after']) > 0));
+        if (!empty($_GET['before'])) $guilds = array_values(array_filter($guilds, static fn (array $g): bool => strcmp($g['id'], (string)$_GET['before']) < 0));
+        response::json(array_slice($guilds, 0, $limit));
     });
 
     $router->get('/api/v9/guilds/{guild_id}', static function (array $params): void {
@@ -193,6 +216,15 @@ return static function (router $router): void {
         }
         $db->table('guilds')->where('id', $params['guild_id'])->update($updates);
         $guild = $db->table('guilds')->where('id', $params['guild_id'])->first();
+        $members = $db->table('guild_members')->where('guild_id', $params['guild_id'])->get();
+        $guildEvent = DiscordSerializer::guild($guild, $membership);
+        unset($guildEvent['owner'], $guildEvent['permissions']);
+        $db->table('gateway_events')->insert([
+            'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $members)),
+            'event_name' => 'GUILD_UPDATE',
+            'event_json' => json_encode($guildEvent, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
         response::json(DiscordSerializer::guild($guild, $membership));
     });
 
@@ -550,6 +582,13 @@ return static function (router $router): void {
         if (!$channel) {
             response::json(['message' => 'Channel creation failed', 'code' => 0], 500);
         }
+        $members = $db->table('guild_members')->where('guild_id', $params['guild_id'])->get();
+        $db->table('gateway_events')->insert([
+            'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $members)),
+            'event_name' => 'CHANNEL_CREATE',
+            'event_json' => json_encode(DiscordSerializer::channel($channel, false), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'created_at' => date('Y-m-d H:i:s'),
+        ]);
         response::json(DiscordSerializer::channel($channel, false), 201);
     });
 
@@ -573,6 +612,19 @@ return static function (router $router): void {
         }
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
+        }
+        if ($channel->parent_id !== null) {
+            if (array_key_exists('archived', $body)) {
+                $updates['archived'] = !empty($body['archived']) ? 1 : 0;
+                $updates['archived_at'] = !empty($body['archived']) ? date('Y-m-d H:i:s') : null;
+            }
+            if (array_key_exists('locked', $body)) $updates['locked'] = !empty($body['locked']) ? 1 : 0;
+            if (array_key_exists('invitable', $body)) $updates['invitable'] = !empty($body['invitable']) ? 1 : 0;
+            if (array_key_exists('auto_archive_duration', $body)) {
+                $duration = (int)$body['auto_archive_duration'];
+                if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
+                $updates['auto_archive_duration'] = $duration;
+            }
         }
         if (array_key_exists('icon', $body) && $channel->guild_id === null && (int)$channel->type === 3) {
             if ($body['icon'] === null || $body['icon'] === '') {
@@ -604,6 +656,15 @@ return static function (router $router): void {
 
         $db->table('channels')->where('id', $channel->id)->update($updates);
         $fresh = $db->table('channels')->where('id', $channel->id)->first();
+        if ($fresh->guild_id !== null) {
+            $members = $db->table('guild_members')->where('guild_id', $fresh->guild_id)->get();
+            $db->table('gateway_events')->insert([
+                'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $members)),
+                'event_name' => 'CHANNEL_UPDATE',
+                'event_json' => json_encode(DiscordSerializer::channel($fresh, false), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+        }
         response::json(DiscordSerializer::channel($fresh, true, (string)$user->id));
     });
 
@@ -670,7 +731,7 @@ return static function (router $router): void {
         $rows = $query->orderBy('id', $ascending ? 'asc' : 'desc')->limit($limit)->get();
         $messages = [];
         foreach ($rows as $row) {
-            $serialized = DiscordSerializer::message($row);
+            $serialized = DiscordSerializer::message($row, (string)$user->id);
             if ($serialized !== null) {
                 $messages[] = $serialized;
             }
@@ -686,7 +747,7 @@ return static function (router $router): void {
         }
         $body = response::body();
         $content = (string)($body['content'] ?? '');
-        if (trim($content) === '' || mb_strlen($content) > 2000) {
+        if ((trim($content) === '' && empty($body['embeds']) && empty($body['components']) && empty($body['poll'])) || mb_strlen($content) > 2000) {
             response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
         }
 
@@ -696,6 +757,13 @@ return static function (router $router): void {
             'guild_id' => $channel->guild_id,
             'author_id' => $user->id,
             'content' => $content,
+            'embeds_json' => isset($body['embeds']) && is_array($body['embeds']) ? json_encode(array_slice($body['embeds'], 0, 10), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
+            'components_json' => isset($body['components']) && is_array($body['components']) ? json_encode(array_slice($body['components'], 0, 5), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
+            'flags' => (int)($body['flags'] ?? 0),
+            'message_type' => isset($body['message_reference']) ? 19 : 0,
+            'message_reference_json' => isset($body['message_reference']) ? json_encode($body['message_reference'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) : null,
+            'sticker_items_json' => isset($body['sticker_ids']) && is_array($body['sticker_ids']) ? json_encode(array_map(static fn ($id): array => ['id' => (string)$id, 'name' => null, 'format_type' => null], $body['sticker_ids'])) : null,
+            'allowed_mentions_json' => isset($body['allowed_mentions']) && is_array($body['allowed_mentions']) ? json_encode($body['allowed_mentions']) : null,
             'created_at' => date('Y-m-d H:i:s')
         ]);
         $message = $messageId ? $db->table('messages')->where('id', $messageId)->first() : null;
@@ -704,7 +772,38 @@ return static function (router $router): void {
         }
 
         $db->table('channels')->where('id', $channel->id)->update(['last_message_id' => $message->id]);
-        response::json(DiscordSerializer::message($message), 201);
+        if (preg_match_all('/<@!?([0-9]{1,20})>/', $content, $mentionMatches)) {
+            foreach (array_unique($mentionMatches[1]) as $mentionedId) {
+                if ($db->table('users')->where('id', $mentionedId)->first()) $db->table('message_mentions')->insert(['message_id' => $message->id, 'mentioned_user_id' => $mentionedId]);
+            }
+        }
+        if (isset($body['poll']) && is_array($body['poll'])) {
+            $poll = $body['poll'];
+            $question = trim((string)($poll['question']['text'] ?? ''));
+            $rawAnswers = $poll['answers'] ?? [];
+            if ($question === '' || mb_strlen($question) > 300 || !is_array($rawAnswers) || count($rawAnswers) < 2 || count($rawAnswers) > 10) {
+                $db->table('messages')->where('id', $message->id)->delete();
+                response::json(['message' => 'Invalid poll question or answers', 'code' => 50035], 400);
+            }
+            $answers = [];
+            foreach (array_values($rawAnswers) as $index => $answer) {
+                $text = trim((string)($answer['poll_media']['text'] ?? $answer['text'] ?? ''));
+                if ($text === '' || mb_strlen($text) > 55) response::json(['message' => 'Poll answers must contain 1 to 55 characters', 'code' => 50035], 400);
+                $answers[] = ['answer_id' => $index + 1, 'text' => $text, 'poll_media' => ['text' => $text, 'emoji' => $answer['poll_media']['emoji'] ?? null]];
+            }
+            $duration = max(1, min(168, (int)($poll['duration'] ?? 24)));
+            $db->table('message_polls')->insert([
+                'message_id' => $message->id,
+                'question_text' => $question,
+                'answers_json' => json_encode($answers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'duration_hours' => $duration,
+                'allow_multiselect' => !empty($poll['allow_multiselect']) ? 1 : 0,
+                'layout_type' => (int)($poll['layout_type'] ?? 1),
+                'expires_at' => date('Y-m-d H:i:s', time() + $duration * 3600),
+            ]);
+        }
+        $freshMessage = $db->table('messages')->where('id', $message->id)->first();
+        response::json(DiscordSerializer::message($freshMessage, (string)$user->id), 201);
     });
 
     $router->patch('/api/v9/channels/{channel_id}/messages/{message_id}', static function (array $params): void {
@@ -724,12 +823,18 @@ return static function (router $router): void {
         if ((string)$message->author_id !== (string)$user->id) {
             response::json(['message' => 'You can only edit your own messages', 'code' => 50013], 403);
         }
-        $db->table('messages')->where('id', $message->id)->update([
-            'content' => $content,
-            'edited_at' => date('Y-m-d H:i:s')
-        ]);
+        $updates = ['content' => $content, 'edited_at' => date('Y-m-d H:i:s')];
+        if (isset($body['embeds']) && is_array($body['embeds'])) $updates['embeds_json'] = json_encode(array_slice($body['embeds'], 0, 10), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (isset($body['components']) && is_array($body['components'])) $updates['components_json'] = json_encode(array_slice($body['components'], 0, 5), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $db->table('messages')->where('id', $message->id)->update($updates);
+        $db->table('message_mentions')->where('message_id', $message->id)->delete();
+        if (preg_match_all('/<@!?([0-9]{1,20})>/', $content, $mentionMatches)) {
+            foreach (array_unique($mentionMatches[1]) as $mentionedId) {
+                if ($db->table('users')->where('id', $mentionedId)->first()) $db->table('message_mentions')->insert(['message_id' => $message->id, 'mentioned_user_id' => $mentionedId]);
+            }
+        }
         $fresh = $db->table('messages')->where('id', $message->id)->first();
-        response::json(DiscordSerializer::message($fresh));
+        response::json(DiscordSerializer::message($fresh, (string)$user->id));
     });
 
     $router->delete('/api/v9/channels/{channel_id}/messages/{message_id}', static function (array $params): void {

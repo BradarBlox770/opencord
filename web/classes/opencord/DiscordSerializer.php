@@ -26,8 +26,10 @@ final class DiscordSerializer
             'default_message_notifications' => (int)($guild->default_message_notifications ?? 0),
             'explicit_content_filter' => (int)($guild->explicit_content_filter ?? 0),
             'roles' => Community::roles((string)$guild->id),
-            'emojis' => [],
-            'stickers' => [],
+            'emojis' => self::guildEmojis((string)$guild->id),
+            'stickers' => self::guildStickers((string)$guild->id),
+            'guild_scheduled_events' => self::guildScheduledEvents((string)$guild->id),
+            'stage_instances' => self::guildStageInstances((string)$guild->id),
             'mfa_level' => 0,
             'premium_tier' => 0,
             'premium_subscription_count' => 0,
@@ -57,9 +59,21 @@ final class DiscordSerializer
             'rate_limit_per_user' => (int)$channel->rate_limit_per_user,
             'icon' => $channel->icon ?? null,
             'owner_id' => $channel->owner_id === null ? null : (string)$channel->owner_id,
+            'parent_id' => isset($channel->parent_id) && $channel->parent_id !== null ? (string)$channel->parent_id : null,
             'permission_overwrites' => self::channelOverwrites((string)$channel->id),
             'flags' => 0
         ];
+
+        if (isset($channel->parent_id) && $channel->parent_id !== null) {
+            $result['thread_metadata'] = [
+                'archived' => (bool)($channel->archived ?? false),
+                'auto_archive_duration' => (int)($channel->auto_archive_duration ?? 1440),
+                'archive_timestamp' => !empty($channel->archived_at) ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$channel->archived_at)) : null,
+                'locked' => (bool)($channel->locked ?? false),
+                'invitable' => (bool)($channel->invitable ?? true),
+            ];
+            $result['member'] = null;
+        }
 
         if ($isDm && $withRecipients) {
             $memberships = $db->table('channel_recipients')->where('channel_id', $channel->id)->get();
@@ -95,34 +109,160 @@ final class DiscordSerializer
         return $result;
     }
 
-    public static function message(object $message): ?array
+    public static function message(object $message, ?string $currentUserId = null): ?array
     {
         global $db;
         $author = $db->table('users')->where('id', $message->author_id)->first();
-        if (!$author) {
+        $webhook = !empty($message->webhook_id) ? $db->table('guild_webhooks')->where('id', $message->webhook_id)->first() : null;
+        if (!$author && !$webhook) {
             return null;
+        }
+
+        $reactionRows = $db->table('message_reactions')->where('message_id', $message->id)->get();
+        $reactionGroups = [];
+        foreach ($reactionRows as $reactionRow) {
+            $key = (string)$reactionRow->emoji_key;
+            if (!isset($reactionGroups[$key])) {
+                $parts = explode(':', $key, 2);
+                $reactionGroups[$key] = [
+                    'count' => 0,
+                    'me' => false,
+                    'emoji' => count($parts) === 2
+                        ? ['id' => $parts[1], 'name' => $parts[0]]
+                        : ['id' => null, 'name' => $key],
+                ];
+            }
+            $reactionGroups[$key]['count']++;
+            if ($currentUserId !== null && (string)$reactionRow->user_id === $currentUserId) {
+                $reactionGroups[$key]['me'] = true;
+            }
+        }
+
+        $attachments = [];
+        $attachmentRows = $db->table('message_attachments')->where('message_id', $message->id)->get();
+        foreach ($attachmentRows as $attachment) {
+            $attachments[] = [
+                'id' => (string)$attachment->id,
+                'filename' => (string)$attachment->filename,
+                'description' => $attachment->description,
+                'content_type' => $attachment->content_type,
+                'size' => (int)$attachment->size,
+                'url' => (string)$attachment->url,
+                'proxy_url' => (string)$attachment->proxy_url,
+                'width' => $attachment->width === null ? null : (int)$attachment->width,
+                'height' => $attachment->height === null ? null : (int)$attachment->height,
+            ];
+        }
+        $mentions = [];
+        $mentionRows = $db->table('message_mentions')->where('message_id', $message->id)->get();
+        foreach ($mentionRows as $mentionRow) {
+            $mentionedUser = $db->table('users')->where('id', $mentionRow->mentioned_user_id)->first();
+            if ($mentionedUser) $mentions[] = authentication::serializeUser($mentionedUser);
+        }
+        $mentionRoles = [];
+        if ($message->guild_id !== null && preg_match_all('/<@&([0-9]{1,20})>/', (string)$message->content, $roleMatches)) {
+            $mentionRoles = array_values(array_unique($roleMatches[1]));
+        }
+        $mentionEveryone = preg_match('/@(everyone|here)\b/i', (string)$message->content) === 1;
+
+        $pollData = null;
+        $pollRow = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if ($pollRow) {
+            $answers = json_decode((string)$pollRow->answers_json, true) ?: [];
+            foreach ($answers as &$answer) {
+                $answerId = (int)($answer['answer_id'] ?? 0);
+                $answer['poll_media'] = $answer['poll_media'] ?? ['text' => (string)($answer['text'] ?? ''), 'emoji' => null];
+                $answer['answer_id'] = $answerId;
+                $answer['count'] = (int)$db->table('message_poll_votes')->where('message_id', $message->id)->where('answer_id', $answerId)->count();
+                $answer['me_voted'] = $currentUserId !== null && (bool)$db->table('message_poll_votes')->where('message_id', $message->id)->where('answer_id', $answerId)->where('user_id', $currentUserId)->first();
+            }
+            unset($answer);
+            $pollData = ['question' => ['text' => (string)$pollRow->question_text, 'emoji' => null], 'answers' => $answers, 'expiry' => $pollRow->expires_at ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$pollRow->expires_at)) : null, 'allow_multiselect' => (bool)$pollRow->allow_multiselect, 'layout_type' => (int)$pollRow->layout_type];
         }
 
         return [
             'id' => (string)$message->id,
             'channel_id' => (string)$message->channel_id,
             'guild_id' => $message->guild_id === null ? null : (string)$message->guild_id,
-            'author' => authentication::serializeUser($author),
+            'author' => $webhook ? ['id' => (string)$webhook->id, 'username' => (string)($message->webhook_username ?? $webhook->name), 'global_name' => null, 'discriminator' => '0000', 'avatar' => $message->webhook_avatar ?? $webhook->avatar, 'bot' => true, 'system' => false, 'flags' => 0, 'public_flags' => 0] : authentication::serializeUser($author),
             'content' => (string)$message->content,
             'timestamp' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$message->created_at)),
             'edited_timestamp' => $message->edited_at ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$message->edited_at)) : null,
             'tts' => false,
-            'mention_everyone' => false,
-            'mentions' => [],
-            'mention_roles' => [],
-            'attachments' => [],
-            'embeds' => [],
-            'reactions' => [],
+            'mention_everyone' => $mentionEveryone,
+            'mentions' => $mentions,
+            'mention_roles' => $mentionRoles,
+            'attachments' => $attachments,
+            'embeds' => $message->embeds_json ? (json_decode((string)$message->embeds_json, true) ?: []) : [],
+            'reactions' => array_values($reactionGroups),
             'pinned' => (bool)$message->pinned,
-            'type' => 0,
-            'flags' => 0,
-            'components' => []
+            'type' => (int)($message->message_type ?? 0),
+            'message_reference' => $message->message_reference_json ? (json_decode((string)$message->message_reference_json, true) ?: null) : null,
+            'sticker_items' => $message->sticker_items_json ? (json_decode((string)$message->sticker_items_json, true) ?: []) : [],
+            'allowed_mentions' => $message->allowed_mentions_json ? (json_decode((string)$message->allowed_mentions_json, true) ?: null) : null,
+            'webhook_id' => $webhook ? (string)$webhook->id : null,
+            'flags' => (int)($message->flags ?? 0),
+            'components' => $message->components_json ? (json_decode((string)$message->components_json, true) ?: []) : [],
+            'poll' => $pollData
         ];
+    }
+
+    private static function guildEmojis(string $guildId): array
+    {
+        global $db;
+        $rows = $db->table('guild_emojis')->where('guild_id', $guildId)->get();
+        $result = [];
+        foreach ($rows as $row) $result[] = [
+            'id' => (string)$row->id, 'name' => (string)$row->name, 'roles' => [], 'user' => null,
+            'require_colons' => true, 'managed' => false, 'animated' => (bool)$row->animated, 'available' => true,
+        ];
+        return $result;
+    }
+
+    private static function guildScheduledEvents(string $guildId): array
+    {
+        global $db;
+        $rows = $db->table('scheduled_events')->where('guild_id', $guildId)->orderBy('scheduled_start_time', 'asc')->get();
+        $result = [];
+        foreach ($rows as $row) $result[] = [
+            'id' => (string)$row->id, 'guild_id' => $guildId,
+            'channel_id' => $row->channel_id === null ? null : (string)$row->channel_id,
+            'creator_id' => (string)$row->creator_id, 'name' => (string)$row->name,
+            'description' => $row->description,
+            'scheduled_start_time' => gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$row->scheduled_start_time)),
+            'scheduled_end_time' => $row->scheduled_end_time ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$row->scheduled_end_time)) : null,
+            'privacy_level' => (int)$row->privacy_level, 'status' => (int)$row->status,
+            'entity_type' => (int)$row->entity_type,
+            'entity_id' => $row->entity_id === null ? null : (string)$row->entity_id,
+            'entity_metadata' => $row->entity_metadata_json ? (json_decode((string)$row->entity_metadata_json, true) ?: null) : null,
+        ];
+        return $result;
+    }
+
+    private static function guildStageInstances(string $guildId): array
+    {
+        global $db;
+        $rows = $db->table('stage_instances')->where('guild_id', $guildId)->get();
+        $result = [];
+        foreach ($rows as $row) $result[] = [
+            'id' => (string)$row->id, 'guild_id' => $guildId,
+            'channel_id' => (string)$row->channel_id, 'topic' => (string)$row->topic,
+            'privacy_level' => (int)$row->privacy_level, 'discoverable_disabled' => true,
+        ];
+        return $result;
+    }
+
+    private static function guildStickers(string $guildId): array
+    {
+        global $db;
+        $rows = $db->table('guild_stickers')->where('guild_id', $guildId)->get();
+        $result = [];
+        foreach ($rows as $row) $result[] = [
+            'id' => (string)$row->id, 'guild_id' => $guildId, 'name' => (string)$row->name,
+            'description' => $row->description, 'tags' => (string)$row->tags, 'type' => 2, 'asset' => $row->asset_hash,
+            'format_type' => (int)$row->format_type, 'available' => true, 'user' => null,
+        ];
+        return $result;
     }
 
     public static function effectiveChannelPermissions(object $channel, object $user): int
