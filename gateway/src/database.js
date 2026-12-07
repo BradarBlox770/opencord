@@ -50,8 +50,15 @@ function serializeChannel(row, recipients = []) {
     owner_id: row.owner_id == null ? null : String(row.owner_id),
     parent_id: row.parent_id == null ? null : String(row.parent_id),
     ...(row.parent_id == null ? {} : { thread_metadata: { archived: Boolean(row.archived), auto_archive_duration: Number(row.auto_archive_duration ?? 1440), archive_timestamp: row.archived_at ? new Date(row.archived_at).toISOString() : null, locked: Boolean(row.locked), invitable: Boolean(row.invitable) } }),
+    ...( [2, 13].includes(Number(row.type)) ? {
+      bitrate: row.bitrate == null ? null : Number(row.bitrate),
+      user_limit: Number(row.user_limit ?? 0),
+      rtc_region: row.rtc_region ?? null,
+      video_quality_mode: row.video_quality_mode == null ? null : Number(row.video_quality_mode),
+      status: row.voice_status ?? null,
+    } : {}),
     permission_overwrites: [],
-    flags: 0,
+    flags: Number(row.flags ?? 0),
     ...(isDm ? { recipients } : {}),
   };
 }
