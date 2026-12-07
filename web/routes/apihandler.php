@@ -576,7 +576,7 @@ return static function (router $router): void {
             $parentId = array_key_exists('parent_id', $item) ? ($item['parent_id'] === null ? null : (string)$item['parent_id']) : ($channel->parent_id === null ? null : (string)$channel->parent_id);
             if ($parentId !== null) {
                 $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $params['guild_id'])->first();
-                if (!$parent || (int)$parent->type !== 4 || $parentId === $channelId) {
+                if (!$parent || (int)$parent->type !== 4 || (int)$channel->type === 4 || $parentId === $channelId) {
                     response::json(['message' => 'parent_id must reference a category channel in this server', 'code' => 50035], 400);
                 }
             }
@@ -619,6 +619,7 @@ return static function (router $router): void {
         if (!$guild) response::notFound();
 
         $parentId = isset($body['parent_id']) && $body['parent_id'] !== '' ? (string)$body['parent_id'] : null;
+        if ($type === 4 && $parentId !== null) response::json(['message' => 'Category channels cannot have a parent category', 'code' => 50035], 400);
         if ($parentId !== null) {
             $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $guild->id)->first();
             if (!$parent || (int)$parent->type !== 4 || $type === 4) {
@@ -708,6 +709,16 @@ return static function (router $router): void {
         }
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
+        }
+        if (array_key_exists('parent_id', $body) && $channel->guild_id !== null) {
+            $parentId = $body['parent_id'] === null || $body['parent_id'] === '' ? null : (string)$body['parent_id'];
+            if ($parentId !== null) {
+                $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $channel->guild_id)->first();
+                if (!$parent || (int)$parent->type !== 4 || (int)$channel->type === 4 || $parentId === (string)$channel->id) {
+                    response::json(['message' => 'parent_id must reference a different category in this server', 'code' => 50035], 400);
+                }
+            }
+            $updates['parent_id'] = $parentId;
         }
         $overwriteInputs = null;
         if (array_key_exists('permission_overwrites', $body)) {
