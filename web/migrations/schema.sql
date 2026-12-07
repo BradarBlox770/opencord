@@ -279,6 +279,7 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   proxy_url TEXT NOT NULL,
   width INT UNSIGNED NULL,
   height INT UNSIGNED NULL,
+  object_key VARCHAR(768) NULL,
   KEY idx_attachments_message (message_id)
 ) ENGINE=InnoDB;
 
