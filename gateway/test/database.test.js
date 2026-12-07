@@ -32,4 +32,17 @@ test('presence audience only includes friends, excludes self, and retains shared
   assert.equal((query.match(/type = 1/g) ?? []).length, 2);
   assert.match(query, /visible_user_id <> \?/);
   assert.deepEqual(pool.calls[0].params, ['100', '100', '100', '100']);
+});\n
+test('READY relationship bootstrap returns friends and incoming requests with normalized users', async () => {
+  const pool = new QueryPool();
+  const database = new OpenCordDatabase(pool);
+  const relationships = await database.getRelationships('100');
+  assert.deepEqual(relationships.map(({ id, type, nickname, user }) => ({
+    id, type, nickname, userId: user.id, username: user.username,
+  })), [
+    { id: '101', type: 1, nickname: 'Friend', userId: '101', username: 'friend' },
+    { id: '102', type: 3, nickname: null, userId: '102', username: 'incoming' },
+  ]);
+  assert.deepEqual(pool.calls[0].params, ['100', '100', '100']);
+  assert.match(pool.calls[0].sql, /NOT EXISTS/);
 });
