@@ -856,4 +856,56 @@ return static function (router $router): void {
         http_response_code(204);
         exit;
     });
+
+    // The original web client negotiates direct object-storage uploads before creating a message.
+    $router->post('/api/v9/channels/{channel_id}/attachments', static function (array $params): void {
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($params['channel_id'], $user);
+        if (!DiscordSerializer::canSendMessage($channel, $user)) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
+        if (!S3Storage::configured()) {
+            response::json(['message' => 'Attachment storage is not configured', 'code' => 0], 503);
+        }
+        $body = response::body();
+        $files = $body['files'] ?? null;
+        if (!is_array($files) || count($files) < 1 || count($files) > 10) {
+            response::json(['message' => 'files must contain between 1 and 10 upload descriptors', 'code' => 50035], 400);
+        }
+        global $db;
+        $uploads = [];
+        foreach (array_values($files) as $index => $file) {
+            if (!is_array($file)) response::json(['message' => 'Invalid attachment descriptor', 'code' => 50035], 400);
+            $clientId = (string)($file['id'] ?? $index);
+            $filename = basename(str_replace('\\\\', '/', trim((string)($file['filename'] ?? ''))));
+            $size = (int)($file['file_size'] ?? $file['size'] ?? 0);
+            $contentType = trim((string)($file['content_type'] ?? 'application/octet-stream'));
+            if (!preg_match('/^[0-9]{1,4}$/', $clientId) || $filename === '' || mb_strlen($filename) > 255
+                || $size < 1 || $size > 25 * 1024 * 1024
+                || !preg_match('#^[a-z0-9.+-]+/[a-z0-9.+-]+$#i', $contentType) || strlen($contentType) > 128) {
+                response::json(['message' => 'Invalid attachment metadata', 'code' => 50035], 400);
+            }
+            $key = 'uploads/' . (string)$user->id . '/' . (string)$channel->id . '/' . bin2hex(random_bytes(20)) . '/' . $filename;
+            try {
+                $signed = S3Storage::presignPut($key, $contentType, 900);
+            } catch (Throwable $error) {
+                error_log('OpenCord attachment presign failed: ' . $error->getMessage());
+                response::json(['message' => 'Could not prepare attachment upload', 'code' => 0], 503);
+            }
+            $db->table('pending_uploads')->insert([
+                'user_id' => $user->id,
+                'channel_id' => $channel->id,
+                'client_id' => $clientId,
+                'object_key' => $key,
+                'filename' => $filename,
+                'content_type' => $contentType,
+                'file_size' => $size,
+                'public_url' => $signed['public_url'],
+                'expires_at' => date('Y-m-d H:i:s', time() + 900),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            $uploads[] = ['id' => $clientId, 'upload_url' => $signed['url'], 'upload_filename' => $key];
+        }
+        response::json(['attachments' => $uploads]);
+    });
 };
