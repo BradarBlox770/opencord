@@ -552,6 +552,55 @@ return static function (router $router): void {
         response::json($result);
     });
 
+    $router->patch('/api/v9/guilds/{guild_id}/channels', static function (array $params): void {
+        $user = authentication::requireUser();
+        $body = response::body();
+        $items = array_is_list($body) ? $body : ($body['channels'] ?? []);
+        if (!is_array($items) || count($items) < 1 || count($items) > 100) response::json(['message' => 'channels must contain between 1 and 100 channel updates', 'code' => 50035], 400);
+        global $db;
+        $membership = $db->table('guild_members')->where('guild_id', $params['guild_id'])->where('user_id', $user->id)->first();
+        if (!$membership || (!\\opencord\\Community::hasPermission($membership, 16) && !\\opencord\\Community::hasPermission($membership, 8))) {
+            response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
+        }
+        $updates = [];
+        $seen = [];
+        foreach ($items as $item) {
+            if (!is_array($item) || empty($item['id']) || !preg_match('/^[0-9]{1,20}$/', (string)$item['id']) || !isset($item['position'])) {
+                response::json(['message' => 'Each channel update requires a valid id and position', 'code' => 50035], 400);
+            }
+            $channelId = (string)$item['id'];
+            if (isset($seen[$channelId])) response::json(['message' => 'Duplicate channel id in reorder request', 'code' => 50035], 400);
+            $seen[$channelId] = true;
+            $channel = $db->table('channels')->where('id', $channelId)->where('guild_id', $params['guild_id'])->first();
+            if (!$channel) response::notFound();
+            $parentId = array_key_exists('parent_id', $item) ? ($item['parent_id'] === null ? null : (string)$item['parent_id']) : ($channel->parent_id === null ? null : (string)$channel->parent_id);
+            if ($parentId !== null) {
+                $parent = $db->table('channels')->where('id', $parentId)->where('guild_id', $params['guild_id'])->first();
+                if (!$parent || (int)$parent->type !== 4 || $parentId === $channelId) {
+                    response::json(['message' => 'parent_id must reference a category channel in this server', 'code' => 50035], 400);
+                }
+            }
+            $updates[] = ['id' => $channelId, 'position' => max(0, min(100000, (int)$item['position'])), 'parent_id' => $parentId];
+        }
+        $result = [];
+        foreach ($updates as $update) {
+            $db->table('channels')->where('id', $update['id'])->where('guild_id', $params['guild_id'])->update([
+                'position' => $update['position'],
+                'parent_id' => $update['parent_id'],
+            ]);
+            $fresh = $db->table('channels')->where('id', $update['id'])->first();
+            $serialized = DiscordSerializer::channel($fresh, false);
+            $result[] = $serialized;
+            $db->table('gateway_events')->insert([
+                'recipients_json' => json_encode(array_map(static fn ($row): string => (string)$row->user_id, $db->table('guild_members')->where('guild_id', $params['guild_id'])->get())),
+                'event_name' => 'CHANNEL_UPDATE',
+                'event_json' => json_encode($serialized, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+        }
+        response::json($result);
+    });
+
     $router->post('/api/v9/guilds/{guild_id}/channels', static function (array $params): void {
         $user = authentication::requireUser();
         $body = response::body();
