@@ -21,7 +21,7 @@ OpenCord is a local-first PHP/MariaDB private-host backend foundation paired wit
 
 1. Create a MariaDB database and user.
 2. For a new database, import `migrations/schema.sql`.
-3. For an existing database, apply every migration that has not already been applied, in numeric order: `002_chat_features.sql` through `007_advanced_user_profiles.sql`. Do not re-run a migration that has already been applied. Fresh databases can import `migrations/schema.sql` instead.
+3. For an existing database, apply every migration that has not already been applied, in numeric order: `002_chat_features.sql` through `008_attachment_uploads.sql`. Do not re-run a migration that has already been applied. Fresh databases can import `migrations/schema.sql` instead.
 4. Run `composer install` if dependencies are not already present.
 5. Copy `.env.example` to `.env`.
 6. Set `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, and a long random `APP_KEY`.
@@ -83,7 +83,7 @@ Run `migrations/005_reactions_gateway_events.sql` after migrations 003 and 004 o
 
 ## Extended Discord client resources
 
-After migrations `003`, `004`, and `005`, apply `migrations/006_client_api_features.sql`.
+After migrations `003`, `004`, and `005`, apply `migrations/006_client_api_features.sql`. Apply `007_advanced_user_profiles.sql` and `008_attachment_uploads.sql` afterward on existing installations. Fresh installations using `migrations/schema.sql` already include all current tables.
 This migration adds persistent notes, read states, mentions, message attachments/embeds,
 threads, polls, scheduled messages/events, emojis, stickers, webhooks, audit logs,
 auto-moderation rules, onboarding, stage instances, soundboard entries, and guild
