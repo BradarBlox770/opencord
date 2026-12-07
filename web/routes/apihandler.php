@@ -658,6 +658,16 @@ return static function (router $router): void {
                 if (!in_array($duration, [60, 1440, 4320, 10080], true)) response::json(['message' => 'Invalid auto archive duration', 'code' => 50035], 400);
                 $updates['auto_archive_duration'] = $duration;
             }
+            if (array_key_exists('applied_tags', $body)) {
+                if (!is_array($body['applied_tags']) || count($body['applied_tags']) > 20) response::json(['message' => 'Invalid applied tags', 'code' => 50035], 400);
+                $parent = $db->table('channels')->where('id', $channel->parent_id)->first();
+                if (!$parent || !in_array((int)$parent->type, [15, 16], true)) response::json(['message' => 'Applied tags are only valid in forum threads', 'code' => 50035], 400);
+                $tagIds = array_values(array_unique(array_map('strval', $body['applied_tags'])));
+                foreach ($tagIds as $tagId) {
+                    if (!$db->table('channel_forum_tags')->where('channel_id', $parent->id)->where('id', $tagId)->first()) response::json(['message' => 'A selected tag does not belong to this forum', 'code' => 50035], 400);
+                }
+                $updates['applied_tags_json'] = $tagIds ? json_encode($tagIds) : null;
+            }
         }
         if (array_key_exists('icon', $body) && $channel->guild_id === null && (int)$channel->type === 3) {
             if ($body['icon'] === null || $body['icon'] === '') {
@@ -680,9 +690,14 @@ return static function (router $router): void {
                 ->where('guild_id', $channel->guild_id)
                 ->where('user_id', $user->id)
                 ->first();
-            if (!$membership || (!\opencord\Community::hasPermission($membership, 16) && !\opencord\Community::hasPermission($membership, 8))) {
-                response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
-            }
+            $isThreadOwner = $channel->parent_id !== null && (string)($channel->thread_owner_id ?? '') === (string)$user->id;
+            $canManage = $membership && (
+                \opencord\Community::hasPermission($membership, 16)
+                || \opencord\Community::hasPermission($membership, 8)
+                || ($channel->parent_id !== null && \opencord\Community::hasPermission($membership, 17179869184))
+                || $isThreadOwner
+            );
+            if (!$canManage) response::json(['message' => 'Missing Permissions', 'code' => 50013], 403);
         } elseif ((int)$channel->type !== 3) {
             response::json(['message' => 'Direct message channels cannot be renamed', 'code' => 50013], 403);
         }
