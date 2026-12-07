@@ -606,7 +606,7 @@ return static function (router $router): void {
         $body = response::body();
         $name = trim((string)($body['name'] ?? ''));
         $type = (int)($body['type'] ?? 0);
-        if (!preg_match('/^[a-z0-9_-]{1,100}$/i', $name) || !in_array($type, [0, 2, 4, 5, 15, 16], true)) {
+        if (!preg_match('/^[a-z0-9_-]{1,100}$/i', $name) || !in_array($type, [0, 2, 4, 5, 13, 15, 16], true)) {
             response::json(['message' => 'Invalid Form Body', 'code' => 50035], 400);
         }
 
@@ -626,6 +626,10 @@ return static function (router $router): void {
             'position' => (int)($body['position'] ?? 0),
             'name' => $name,
             'topic' => isset($body['topic']) ? mb_substr((string)$body['topic'], 0, 1024) : null,
+            'bitrate' => in_array($type, [2, 13], true) ? max(8000, min(384000, (int)($body['bitrate'] ?? 64000))) : null,
+            'user_limit' => in_array($type, [2, 13], true) ? max(0, min(99, (int)($body['user_limit'] ?? 0))) : 0,
+            'rtc_region' => in_array($type, [2, 13], true) && isset($body['rtc_region']) ? mb_substr((string)$body['rtc_region'], 0, 64) : null,
+            'video_quality_mode' => in_array($type, [2, 13], true) && isset($body['video_quality_mode']) ? max(1, min(2, (int)$body['video_quality_mode'])) : null,
             'default_auto_archive_duration' => in_array($type, [15, 16], true) ? max(60, min(10080, (int)($body['default_auto_archive_duration'] ?? 1440))) : null,
             'default_forum_layout' => in_array($type, [15, 16], true) ? max(0, min(2, (int)($body['default_forum_layout'] ?? 0))) : null,
             'default_sort_order' => in_array($type, [15, 16], true) && isset($body['default_sort_order']) ? max(0, min(1, (int)$body['default_sort_order'])) : null,
@@ -668,6 +672,28 @@ return static function (router $router): void {
         }
         if (array_key_exists('position', $body) && $channel->guild_id !== null) {
             $updates['position'] = max(0, (int)$body['position']);
+        }
+        if ($channel->guild_id !== null && in_array((int)$channel->type, [2, 13], true)) {
+            if (array_key_exists('bitrate', $body)) {
+                $bitrate = (int)$body['bitrate'];
+                if ($bitrate < 8000 || $bitrate > 384000) response::json(['message' => 'Voice bitrate must be between 8000 and 384000', 'code' => 50035], 400);
+                $updates['bitrate'] = $bitrate;
+            }
+            if (array_key_exists('user_limit', $body)) {
+                $limit = (int)$body['user_limit'];
+                if ($limit < 0 || $limit > 99) response::json(['message' => 'Voice user limit must be between 0 and 99', 'code' => 50035], 400);
+                $updates['user_limit'] = $limit;
+            }
+            if (array_key_exists('rtc_region', $body)) {
+                $region = $body['rtc_region'] === null || $body['rtc_region'] === '' ? null : (string)$body['rtc_region'];
+                if ($region !== null && !preg_match('/^[a-z0-9-]{1,64}$/i', $region)) response::json(['message' => 'Invalid RTC region', 'code' => 50035], 400);
+                $updates['rtc_region'] = $region;
+            }
+            if (array_key_exists('video_quality_mode', $body)) {
+                $mode = (int)$body['video_quality_mode'];
+                if (!in_array($mode, [1, 2], true)) response::json(['message' => 'Invalid video quality mode', 'code' => 50035], 400);
+                $updates['video_quality_mode'] = $mode;
+            }
         }
         if ($channel->guild_id !== null && in_array((int)$channel->type, [15, 16], true)) {
             if (array_key_exists('default_auto_archive_duration', $body)) {
