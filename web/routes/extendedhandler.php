@@ -1175,7 +1175,13 @@ return static function (router $router): void {
         response::json(['answer_ids' => array_values(array_unique($answerIds))]);
     });
     $router->get('/api/v9/channels/{channel_id}/polls/{message_id}/answers/{answer_id}', static function (array $p): void {
-        $user = authentication::requireUser(); DiscordSerializer::requireChannel($p['channel_id'], $user); global $db; $poll = $db->table('message_polls')->where('message_id', $p['message_id'])->first(); if (!$poll) response::notFound();
+        $user = authentication::requireUser();
+        $channel = DiscordSerializer::requireChannel($p['channel_id'], $user);
+        global $db;
+        $message = $db->table('messages')->where('id', $p['message_id'])->where('channel_id', $channel->id)->first();
+        if (!$message) response::notFound();
+        $poll = $db->table('message_polls')->where('message_id', $message->id)->first();
+        if (!$poll) response::notFound();
         $answers = json_decode((string)$poll->answers_json, true) ?: []; $valid = false; foreach ($answers as $a) if ((int)($a['answer_id'] ?? -1) === (int)$p['answer_id']) $valid = true; if (!$valid) response::notFound();
         $rows = $db->table('message_poll_votes')->where('message_id', $p['message_id'])->where('answer_id', $p['answer_id'])->orderBy('created_at', 'asc')->limit(max(1, min(100, (int)($_GET['limit'] ?? 25))))->get(); $out = [];
         foreach ($rows as $r) { $u = $db->table('users')->where('id', $r->user_id)->first(); if ($u) $out[] = authentication::serializeUser($u); }
