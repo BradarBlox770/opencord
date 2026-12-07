@@ -10,7 +10,7 @@ OpenCord is a Discord-compatible private-host project built around the supplied 
 
 ## Backend coverage
 
-The backend currently registers 199 PHP API routes across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
+The backend currently registers 208 PHP API routes across authentication, account/profile management, relationships, guilds, channels, members, roles, permissions, invites, bans, DMs, messages, reactions, pins, threads, polls, scheduled messages, webhooks, moderation, and application-command management.
 
 Route registration is not the same as complete API parity. The compatibility inventory distinguishes implemented behavior from partial contracts and unimplemented client features. The original client bundles were inspected to verify important route shapes, including guild-scoped message search, ban search, message pins, and attachment upload negotiation.
 
