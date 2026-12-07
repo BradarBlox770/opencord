@@ -348,14 +348,14 @@ return static function (router $router): void {
         $lastPinTimestamp = $latestPin && $latestPin->pinned_at
             ? gmdate('Y-m-d H:i:s', strtotime((string)$latestPin->pinned_at . ' UTC'))
             : null;
-        $readState = $db->table('read_states')
+        $readState = $db->table('channel_read_states')
             ->where('user_id', $user->id)
             ->where('channel_id', $channel->id)
             ->first();
         if ($readState) {
-            $db->table('read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update(['last_pin_timestamp' => $lastPinTimestamp]);
+            $db->table('channel_read_states')->where('user_id', $user->id)->where('channel_id', $channel->id)->update(['last_pin_timestamp' => $lastPinTimestamp]);
         } else {
-            $db->table('read_states')->insert([
+            $db->table('channel_read_states')->insert([
                 'user_id' => $user->id,
                 'channel_id' => $channel->id,
                 'last_message_id' => null,
