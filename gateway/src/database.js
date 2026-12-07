@@ -536,16 +536,14 @@ export class OpenCordDatabase {
     const allowed = new Set(['status', 'voice_start_time']);
     const requested = new Set(Array.isArray(fields) ? fields.filter((field) => allowed.has(field)) : []);
     const [rows] = await this.pool.execute(
-      'SELECT id, voice_status, voice_start_time FROM channels WHERE guild_id = ? AND id IN (' + ids.map(() => '?').join(',') + ') AND type IN (2, 13)',
+      'SELECT id, voice_status, UNIX_TIMESTAMP(voice_start_time) AS voice_start_time_unix FROM channels WHERE guild_id = ? AND id IN (' + ids.map(() => '?').join(',') + ') AND type IN (2, 13)',
       [String(guildId), ...ids],
     );
     return rows.map((row) => {
       const result = { id: String(row.id) };
       if (requested.has('status')) result.status = row.voice_status ?? null;
       if (requested.has('voice_start_time')) {
-        result.voice_start_time = row.voice_start_time
-          ? Math.floor(new Date(row.voice_start_time).getTime() / 1000)
-          : null;
+        result.voice_start_time = row.voice_start_time_unix == null ? null : Number(row.voice_start_time_unix);
       }
       return result;
     });
