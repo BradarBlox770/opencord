@@ -61,8 +61,28 @@ final class DiscordSerializer
             'owner_id' => $channel->owner_id === null ? null : (string)$channel->owner_id,
             'parent_id' => isset($channel->parent_id) && $channel->parent_id !== null ? (string)$channel->parent_id : null,
             'permission_overwrites' => self::channelOverwrites((string)$channel->id),
-            'flags' => 0
+            'flags' => (int)($channel->flags ?? 0)
         ];
+
+        if (in_array((int)$channel->type, [15, 16], true)) {
+            $tags = $db->table('channel_forum_tags')->where('channel_id', $channel->id)->orderBy('position', 'asc')->orderBy('id', 'asc')->get();
+            $result['available_tags'] = [];
+            foreach ($tags as $tag) $result['available_tags'][] = [
+                'id' => (string)$tag->id,
+                'name' => (string)$tag->name,
+                'moderated' => (bool)$tag->moderated,
+                'emoji_id' => $tag->emoji_id === null ? null : (string)$tag->emoji_id,
+                'emoji_name' => $tag->emoji_name,
+            ];
+            $result['default_auto_archive_duration'] = isset($channel->default_auto_archive_duration) && $channel->default_auto_archive_duration !== null
+                ? (int)$channel->default_auto_archive_duration : 1440;
+            $result['default_reaction_emoji'] = $channel->default_reaction_emoji_json
+                ? (json_decode((string)$channel->default_reaction_emoji_json, true) ?: null) : null;
+            $result['default_forum_layout'] = isset($channel->default_forum_layout) ? (int)$channel->default_forum_layout : 0;
+            $result['default_sort_order'] = isset($channel->default_sort_order) && $channel->default_sort_order !== null
+                ? (int)$channel->default_sort_order : null;
+            $result['default_tag_setting'] = (string)($channel->default_tag_setting ?? 'match_some');
+        }
 
         if (isset($channel->parent_id) && $channel->parent_id !== null) {
             $result['thread_metadata'] = [
@@ -73,6 +93,8 @@ final class DiscordSerializer
                 'invitable' => (bool)($channel->invitable ?? true),
             ];
             $result['member'] = null;
+            $result['applied_tags'] = $channel->applied_tags_json
+                ? (json_decode((string)$channel->applied_tags_json, true) ?: []) : [];
         }
 
         if ($isDm && $withRecipients) {
