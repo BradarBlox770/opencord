@@ -38,6 +38,11 @@ return static function (router $router): void {
         ]);
     });
 
+    $router->post('/api/v9/error-reporting-proxy/web', static function (): void {
+        // The web client posts diagnostics here. Do not retain telemetry or tokens.
+        response::json(['success' => true]);
+    });
+
     $router->post('/api/v9/auth/register', static function (): void {
         $body = response::body();
         $email = mb_strtolower(trim((string)($body['email'] ?? '')));

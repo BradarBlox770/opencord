@@ -11,7 +11,8 @@ const user = {
 };
 const guild = {
   id: '200', name: 'Test Guild', owner_id: '100', owner: true, permissions: '8',
-  features: [], approximate_member_count: 1, approximate_presence_count: 0,
+  features: [], approximate_member_count: 1, member_count: 1, approximate_presence_count: 0,
+  joined_at: '2026-12-08T12:00:00.000Z',
   roles: [], emojis: [], stickers: [], channels: [], threads: [], members: [],
   presences: [], voice_states: [], data_mode: 'full',
 };
@@ -171,6 +172,9 @@ test('JSON Gateway sends HELLO, READY, GUILD_CREATE, and heartbeat ACK', async (
   assert.deepEqual(ready.d.guild_scheduled_events, []);
   const create = await waitForPacket(socket, (packet) => packet.t === 'GUILD_CREATE');
   assert.equal(create.d.id, '200');
+  assert.equal(create.d.member_count, 1);
+  assert.equal(create.d.unavailable, false);
+  assert.equal(create.d.joined_at, '2026-12-08T12:00:00.000Z');
   const supplemental = await waitForPacket(socket, (packet) => packet.t === 'READY_SUPPLEMENTAL');
   assert.deepEqual(supplemental.d.guilds, []);
 

@@ -30,6 +30,22 @@ function asId(value) {
   return value == null ? null : String(value);
 }
 
+function gatewayGuildPayload(guild, voiceStates = guild.voice_states) {
+  const members = Array.isArray(guild.members) ? guild.members : [];
+  const memberCount = Number.isFinite(Number(guild.member_count))
+    ? Number(guild.member_count) : members.length;
+  return {
+    ...guild,
+    id: String(guild.id),
+    owner_id: asId(guild.owner_id),
+    members,
+    member_count: memberCount,
+    large: typeof guild.large === 'boolean' ? guild.large : memberCount >= 250,
+    unavailable: false,
+    voice_states: Array.isArray(voiceStates) ? voiceStates : [],
+  };
+}
+
 function messageFingerprint(row) {
   return JSON.stringify({
     content: row.content ?? '',
@@ -350,8 +366,8 @@ export class OpenCordGateway {
     });
 
     for (const guild of ready.guilds) {
-      guild.voice_states = [...(this.voiceStates.get(String(guild.id))?.values() ?? [])];
-      this.dispatch(session, 'GUILD_CREATE', guild);
+      const voiceStates = [...(this.voiceStates.get(String(guild.id))?.values() ?? [])];
+      this.dispatch(session, 'GUILD_CREATE', gatewayGuildPayload(guild, voiceStates));
     }
 
     this.dispatch(session, 'READY_SUPPLEMENTAL', {
@@ -787,7 +803,8 @@ export class OpenCordGateway {
             for (const sessionId of sessionIds) {
               const target = this.sessions.get(sessionId);
               if (target) {
-                this.dispatch(target, 'GUILD_CREATE', guild);
+                const voiceStates = [...(this.voiceStates.get(String(guild.id))?.values() ?? [])];
+                this.dispatch(target, 'GUILD_CREATE', gatewayGuildPayload(guild, voiceStates));
                 target.guildIds.add(String(guild.id));
               }
             }

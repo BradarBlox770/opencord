@@ -248,15 +248,6 @@ if ($isAppPage) {
     exit;
 }
 
-// The client sends error reports to this host-level endpoint (outside /api).
-// Keep it available before the database bootstrap and never persist telemetry.
-if ($requestPath === '/error-reporting-proxy/web' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-    header('Content-Type: application/json; charset=utf-8');
-    header('Cache-Control: no-store');
-    echo json_encode(['success' => true], JSON_UNESCAPED_SLASHES);
-    exit;
-}
-
 // These optional client features are intentionally unavailable on this private
 // host. Return their documented empty states instead of a route-level 404.
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
