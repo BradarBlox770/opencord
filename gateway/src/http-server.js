@@ -60,7 +60,8 @@ export function createGatewayHttpServer({ gateway, settings = config }) {
       return;
     }
 
-    if (url.pathname !== '/gateway') {
+    // Some clients probe the trailing-slash form before using /gateway.
+    if (url.pathname !== '/gateway' && url.pathname !== '/gateway/') {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
