@@ -467,3 +467,64 @@ test('Gateway ignores stale-session voice disconnects', async (t) => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(socket.sent.map(parseFrame).some((packet) => packet.t === 'VOICE_STATE_UPDATE'), false);
 });
+
+
+test('Gateway does not create a session when the socket closes during IDENTIFY', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+
+  let releaseAuthentication;
+  let authenticationStarted;
+  const started = new Promise((resolve) => { authenticationStarted = resolve; });
+  fixture.repository.authenticateToken = () => {
+    authenticationStarted();
+    return new Promise((resolve) => { releaseAuthentication = resolve; });
+  };
+
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await started;
+
+  socket.close(1001, 'client disconnected during identify');
+  releaseAuthentication(user);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(fixture.gateway.sessions.size, 0);
+  assert.equal(fixture.gateway.userSessions.size, 0);
+});
+
+test('Gateway rejects concurrent IDENTIFY packets on the same connection', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+
+  let releaseAuthentication;
+  let authenticationStarted;
+  const started = new Promise((resolve) => { authenticationStarted = resolve; });
+  fixture.repository.authenticateToken = () => {
+    authenticationStarted();
+    return new Promise((resolve) => { releaseAuthentication = resolve; });
+  };
+
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+  await started;
+  socket.receive({ op: 2, d: { token: 'test-token', properties: {}, presence: {} } });
+
+  assert.equal(socket.readyState, 3);
+  releaseAuthentication(user);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.gateway.sessions.size, 0);
+});
+
+test('Gateway safely handles null IDENTIFY properties', async (t) => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+
+  const socket = fixture.connect();
+  await waitForPacket(socket, (packet) => packet.op === 10);
+  socket.receive({ op: 2, d: { token: 'test-token', properties: null, presence: {} } });
+  const ready = await waitForPacket(socket, (packet) => packet.t === 'READY');
+  assert.equal(ready.d.user.id, '100');
+});
