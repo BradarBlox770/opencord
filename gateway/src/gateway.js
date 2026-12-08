@@ -120,6 +120,7 @@ export class OpenCordGateway {
       request,
       session: null,
       identified: false,
+      identifying: false,
       lastHeartbeatAt: Date.now(),
       heartbeatWatchdog: null,
       identifyTimeout: null,
@@ -178,18 +179,20 @@ export class OpenCordGateway {
         return;
 
       case OP.IDENTIFY:
-        if (connection.identified) {
-          ws.close(4005, 'Already identified');
+        if (connection.identified || connection.identifying) {
+          ws.close(4005, 'Already identified or identifying');
           return;
         }
+        connection.identifying = true;
         await this.identify(connection, packet.d ?? {});
         return;
 
       case OP.RESUME:
-        if (connection.identified) {
-          ws.close(4005, 'Already identified');
+        if (connection.identified || connection.identifying) {
+          ws.close(4005, 'Already identified or identifying');
           return;
         }
+        connection.identifying = true;
         await this.resume(connection, packet.d ?? {});
         return;
 
@@ -233,15 +236,21 @@ export class OpenCordGateway {
       return;
     }
 
-    connection.identified = true;
-    clearTimeout(connection.identifyTimeout);
-
     const ready = await this.repository.getReadyData(String(user.id));
     if (typeof this.repository.getCustomStatus === 'function') {
       const customStatus = await this.repository.getCustomStatus(String(user.id));
       if (customStatus) this.customStatuses.set(String(user.id), customStatus);
       else this.customStatuses.delete(String(user.id));
     }
+
+    // The socket may close while authentication or READY data is being loaded.
+    // Never create a detached session after its close handler has already run.
+    if (connection.closed || connection.ws.readyState !== 1) return;
+
+    connection.identified = true;
+    connection.identifying = false;
+    clearTimeout(connection.identifyTimeout);
+
     const session = {
       id: randomUUID().replaceAll('-', ''),
       userId: String(user.id),
@@ -335,13 +344,17 @@ export class OpenCordGateway {
     const user = await this.repository.authenticateToken(token);
     const session = this.sessions.get(sessionId);
 
+    if (connection.closed || connection.ws.readyState !== 1) return;
+
     if (!user || !session || session.userId !== String(user.id) || session.tokenHash !== hashToken(token)
       || Date.now() - (session.detachedAt ?? Date.now()) > this.settings.sessionTtlMs) {
+      connection.identifying = false;
       connection.transport.send({ op: OP.INVALID_SESSION, d: false });
       return;
     }
 
     connection.identified = true;
+    connection.identifying = false;
     clearTimeout(connection.identifyTimeout);
     session.ws = connection.ws;
     session.detachedAt = null;
@@ -395,6 +408,7 @@ export class OpenCordGateway {
   }
 
   clientType(properties = {}) {
+    if (!properties || typeof properties !== 'object' || Array.isArray(properties)) properties = {};
     const text = `${properties.$browser ?? ''} ${properties.$device ?? ''} ${properties.$os ?? ''}`.toLowerCase();
     if (/android|iphone|ipad|mobile/.test(text)) return 'mobile';
     if (/desktop|windows|mac|linux/.test(text)) return 'desktop';
