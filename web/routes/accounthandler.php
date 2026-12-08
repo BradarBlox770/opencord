@@ -7,6 +7,15 @@ use opencord\router;
 use opencord\UserProfile;
 
 return static function (router $router): void {
+    // WebAuthn is optional in OpenCord. The Discord client probes this endpoint
+    // during startup even for accounts that have not enabled MFA. Return an
+    // empty credential list instead of a 404 so the optional probe cannot abort
+    // client initialization.
+    $router->get('/api/v9/users/@me/mfa/webauthn/credentials', static function (): void {
+        authentication::requireUser();
+        response::json([]);
+    });
+
     $queueUserEvent = static function (string $userId, string $eventName, array $data): void {
         global $db;
         $db->table('gateway_events')->insert([
