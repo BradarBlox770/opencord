@@ -362,32 +362,22 @@ return static function (router $router): void {
             $guild = $db->table('guilds')->where('id', $guild->id)->first();
         }
 
-        response::json([
-            'id' => (string)$guild->id,
-            'name' => (string)$guild->name,
-            'icon' => null,
-            'owner_id' => (string)$user->id,
-            'owner' => true,
-            'permissions' => '8',
-            'features' => [],
-            'afk_channel_id' => null,
-            'system_channel_id' => $defaultChannel ? (string)$defaultChannel->id : null,
-            'rules_channel_id' => null,
-            'public_updates_channel_id' => null,
-            'preferred_locale' => 'en-US',
-            'verification_level' => 0,
-            'default_message_notifications' => 0,
-            'explicit_content_filter' => 0,
-            'roles' => Community::roles((string)$guild->id),
-            'channels' => $defaultChannel ? [DiscordSerializer::channel($defaultChannel)] : [],
-            'emojis' => [],
-            'stickers' => [],
-            'mfa_level' => 0,
-            'premium_tier' => 0,
-            'premium_subscription_count' => 0,
-            'nsfw_level' => 0,
-            'member_count' => 1
-        ], 201);
+        $membership = $db->table('guild_members')
+            ->where('guild_id', $guild->id)
+            ->where('user_id', $user->id)
+            ->first();
+        if (!$membership) {
+            response::json(['message' => 'Guild membership creation failed', 'code' => 0], 500);
+        }
+
+        $guildResponse = DiscordSerializer::guild($guild, $membership);
+        $guildResponse['channels'] = $defaultChannel
+            ? [DiscordSerializer::channel($defaultChannel)]
+            : [];
+        $guildResponse['member_count'] = 1;
+        $guildResponse['approximate_member_count'] = 1;
+
+        response::json($guildResponse, 201);
     });
 
     $router->get('/api/v9/users/@me/dms/{recipient_id}', static function (array $params): void {
