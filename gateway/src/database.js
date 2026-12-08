@@ -98,7 +98,7 @@ function serializeGuild(row, membership, channels = [], members = [], roles = []
     approximate_member_count: Number(row.member_count ?? members.length),
     member_count: Number(row.member_count ?? members.length),
     approximate_presence_count: 0,
-    joined_at: membership?.joined_at ? new Date(membership.joined_at).toISOString() : null,
+    joined_at: (membership?.joined_at ?? row.created_at) ? new Date(membership.joined_at ?? row.created_at).toISOString() : null,
     large: Number(row.member_count ?? members.length) >= 250,
     unavailable: false,
     splash: row.splash ?? null,

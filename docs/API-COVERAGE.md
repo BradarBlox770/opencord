@@ -43,7 +43,7 @@ The original client also contains attachment upload negotiation and additional G
 ### `web/routes/apihandler.php`
 
 - `POST /api/v9/auth/login`
-- `POST /error-reporting-proxy/web`
+- `POST /api/v9/error-reporting-proxy/web`
 - `POST /api/v9/auth/register`
 - `POST /api/v9/auth/logout`
 - `GET /api/v9/users/@me`
