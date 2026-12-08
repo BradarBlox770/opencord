@@ -236,7 +236,38 @@ export class OpenCordGateway {
       return;
     }
 
-    const ready = await this.repository.getReadyData(String(user.id));
+    // Avoid continuing database work if the client disconnected while token
+    // authentication was pending.
+    if (connection.closed || connection.ws.readyState !== 1) return;
+
+    const rawReady = await this.repository.getReadyData(String(user.id));
+    const ready = {
+      ...rawReady,
+      user: rawReady?.user ?? user,
+      guilds: Array.isArray(rawReady?.guilds)
+        ? rawReady.guilds.filter((guild) => guild && typeof guild === 'object' && guild.id != null).map((guild) => ({
+          ...guild,
+          features: Array.isArray(guild.features) ? guild.features : [],
+          roles: Array.isArray(guild.roles) ? guild.roles : [],
+          emojis: Array.isArray(guild.emojis) ? guild.emojis : [],
+          stickers: Array.isArray(guild.stickers) ? guild.stickers : [],
+          channels: Array.isArray(guild.channels) ? guild.channels : [],
+          threads: Array.isArray(guild.threads) ? guild.threads : [],
+          members: Array.isArray(guild.members) ? guild.members : [],
+          presences: Array.isArray(guild.presences) ? guild.presences : [],
+          voice_states: Array.isArray(guild.voice_states) ? guild.voice_states : [],
+          guild_scheduled_events: Array.isArray(guild.guild_scheduled_events) ? guild.guild_scheduled_events : [],
+          stage_instances: Array.isArray(guild.stage_instances) ? guild.stage_instances : [],
+        }))
+        : [],
+      privateChannels: Array.isArray(rawReady?.privateChannels) ? rawReady.privateChannels : [],
+      relationships: Array.isArray(rawReady?.relationships) ? rawReady.relationships : [],
+      userSettings: rawReady?.userSettings && typeof rawReady.userSettings === 'object' && !Array.isArray(rawReady.userSettings)
+        ? rawReady.userSettings : {},
+      readState: Array.isArray(rawReady?.readState) ? rawReady.readState : [],
+      userGuildSettings: Array.isArray(rawReady?.userGuildSettings) ? rawReady.userGuildSettings : [],
+    };
+
     if (typeof this.repository.getCustomStatus === 'function') {
       const customStatus = await this.repository.getCustomStatus(String(user.id));
       if (customStatus) this.customStatuses.set(String(user.id), customStatus);
