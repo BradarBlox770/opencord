@@ -8,8 +8,41 @@ final class DiscordSerializer
     public static function guild(object $guild, object $membership): array
     {
         $features = Community::guildFeatures($guild);
+        // The web client hydrates newly-created guilds from this nested object.
+        // Keep it in sync with the Gateway serializer so REST and GUILD_CREATE
+        // never disagree about the guild's core properties.
+        $properties = [
+            'id' => (string)$guild->id,
+            'name' => (string)$guild->name,
+            'description' => $guild->description ?? null,
+            'icon' => $guild->icon ?? null,
+            'splash' => $guild->splash ?? null,
+            'banner' => $guild->banner ?? null,
+            'features' => $features,
+            'preferred_locale' => $guild->preferred_locale ?? 'en-US',
+            'owner_id' => (string)$guild->owner_id,
+            'application_id' => isset($guild->application_id) ? (string)$guild->application_id : null,
+            'afk_channel_id' => isset($guild->afk_channel_id) ? (string)$guild->afk_channel_id : null,
+            'afk_timeout' => (int)($guild->afk_timeout ?? 300),
+            'system_channel_id' => isset($guild->system_channel_id) ? (string)$guild->system_channel_id : null,
+            'verification_level' => (int)($guild->verification_level ?? 0),
+            'explicit_content_filter' => (int)($guild->explicit_content_filter ?? 0),
+            'default_message_notifications' => (int)($guild->default_message_notifications ?? 0),
+            'mfa_level' => (int)($guild->mfa_level ?? 0),
+            'vanity_url_code' => $guild->vanity_url_code ?? null,
+            'premium_tier' => (int)($guild->premium_tier ?? 0),
+            'premium_progress_bar_enabled' => (bool)($guild->premium_progress_bar_enabled ?? false),
+            'system_channel_flags' => (int)($guild->system_channel_flags ?? 0),
+            'discovery_splash' => $guild->discovery_splash ?? null,
+            'rules_channel_id' => isset($guild->rules_channel_id) ? (string)$guild->rules_channel_id : null,
+            'safety_alerts_channel_id' => isset($guild->safety_alerts_channel_id) ? (string)$guild->safety_alerts_channel_id : null,
+            'public_updates_channel_id' => isset($guild->public_updates_channel_id) ? (string)$guild->public_updates_channel_id : null,
+            'nsfw_level' => (int)($guild->nsfw_level ?? 0),
+        ];
         return [
             'id' => (string)$guild->id,
+            'properties' => $properties,
+            'data_mode' => 'full',
             'name' => (string)$guild->name,
             'icon' => $guild->icon,
             'owner_id' => (string)$guild->owner_id,
