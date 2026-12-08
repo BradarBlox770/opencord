@@ -316,11 +316,13 @@ export class OpenCordGateway {
       guilds: ready.guilds.map((guild) => ({
         id: guild.id,
         unavailable: true,
-        // NotificationCenterItemsStore iterates this collection during
-        // CONNECTION_OPEN, even for guilds marked unavailable.
-        guild_scheduled_events: Array.isArray(guild.guild_scheduled_events)
-          ? guild.guild_scheduled_events : [],
       })),
+      // The web client's NotificationCenterItemsStore consumes scheduled
+      // events from READY itself during CONNECTION_OPEN (not from the
+      // unavailable guild stubs). Always provide the collection, including
+      // when the account has no scheduled events.
+      guild_scheduled_events: ready.guilds.flatMap((guild) =>
+        Array.isArray(guild.guild_scheduled_events) ? guild.guild_scheduled_events : []),
       session_id: session.id,
       resume_gateway_url: resumeUrl,
       session_type: 'normal',
