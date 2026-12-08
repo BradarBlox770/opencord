@@ -168,7 +168,7 @@ test('JSON Gateway sends HELLO, READY, GUILD_CREATE, and heartbeat ACK', async (
   const ready = await waitForPacket(socket, (packet) => packet.t === 'READY');
   assert.equal(ready.d.user.id, '100');
   assert.equal(ready.d.guilds[0].unavailable, true);
-  assert.deepEqual(ready.d.guilds[0].guild_scheduled_events, []);
+  assert.deepEqual(ready.d.guild_scheduled_events, []);
   const create = await waitForPacket(socket, (packet) => packet.t === 'GUILD_CREATE');
   assert.equal(create.d.id, '200');
   const supplemental = await waitForPacket(socket, (packet) => packet.t === 'READY_SUPPLEMENTAL');
