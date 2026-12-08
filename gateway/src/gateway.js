@@ -320,6 +320,8 @@ export class OpenCordGateway {
       application: { flags: 0 },
       private_channels: ready.privateChannels,
       relationships: ready.relationships,
+      // CONNECTION_OPEN's notification-center store iterates this field unconditionally.
+      game_relationships: Array.isArray(ready.gameRelationships) ? ready.gameRelationships : [],
       user_settings: ready.userSettings,
       experiments: [],
       guild_experiments: [],
