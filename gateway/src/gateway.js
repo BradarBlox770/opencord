@@ -313,7 +313,14 @@ export class OpenCordGateway {
       v: this.settings.gatewayVersion,
       user: ready.user,
       users: [],
-      guilds: ready.guilds.map((guild) => ({ id: guild.id, unavailable: true })),
+      guilds: ready.guilds.map((guild) => ({
+        id: guild.id,
+        unavailable: true,
+        // NotificationCenterItemsStore iterates this collection during
+        // CONNECTION_OPEN, even for guilds marked unavailable.
+        guild_scheduled_events: Array.isArray(guild.guild_scheduled_events)
+          ? guild.guild_scheduled_events : [],
+      })),
       session_id: session.id,
       resume_gateway_url: resumeUrl,
       session_type: 'normal',
