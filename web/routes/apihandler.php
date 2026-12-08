@@ -38,10 +38,6 @@ return static function (router $router): void {
         ]);
     });
 
-    $router->post('/error-reporting-proxy/web', static function (): void {
-        response::json(["success"=>true]);
-    });
-
     $router->post('/api/v9/auth/register', static function (): void {
         $body = response::body();
         $email = mb_strtolower(trim((string)($body['email'] ?? '')));

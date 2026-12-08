@@ -244,6 +244,10 @@ The original client also contains attachment upload negotiation and additional G
 - `POST /api/v9/applications/{application_id}/guilds/{guild_id}/commands`
 - `DELETE /api/v9/applications/{application_id}/guilds/{guild_id}/commands/{command_id}`
 
+## Additional client bootstrap compatibility
+
+The static front controller accepts `POST /error-reporting-proxy/web` and `POST /api/v9/metrics/v2` without storing telemetry. It also returns empty supported states for `GET /api/v9/users/@me/survey`, `GET /api/v9/users/@me/affinities/guilds`, and `GET /api/v9/users/@me/referrals/eligibility`. These optional Discord-only features are deliberately disabled on OpenCord.
+
 ## Known compatibility gaps
 
 - Scheduled object-store orphan cleanup is not yet included. Attachment negotiation, HEAD verification of completed uploads, message association, and explicit deletion are implemented for configured S3-compatible storage; expired pending uploads are cleaned when another upload negotiation occurs. Configure bucket CORS to allow PUT from the web-client origin and set `S3_PUBLIC_URL` to a readable media base URL.

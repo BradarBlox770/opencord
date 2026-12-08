@@ -248,6 +248,50 @@ if ($isAppPage) {
     exit;
 }
 
+// The client sends error reports to this host-level endpoint (outside /api).
+// Keep it available before the database bootstrap and never persist telemetry.
+if ($requestPath === '/error-reporting-proxy/web' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode(['success' => true], JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+// These optional client features are intentionally unavailable on this private
+// host. Return their documented empty states instead of a route-level 404.
+$method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+if ($method === 'POST' && $requestPath === '/api/v9/metrics/v2') {
+    http_response_code(204);
+    exit;
+}
+if ($method === 'GET' && $requestPath === '/api/v9/users/@me/survey') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode(['survey' => null], JSON_UNESCAPED_SLASHES);
+    exit;
+}
+if ($method === 'GET' && $requestPath === '/api/v9/users/@me/affinities/guilds') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode(['guild_affinities' => []], JSON_UNESCAPED_SLASHES);
+    exit;
+}
+if ($method === 'GET' && $requestPath === '/api/v9/users/@me/referrals/eligibility') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode([
+        'referrals_remaining' => 0,
+        'sent_user_ids' => [],
+        'refresh_at' => null,
+        'has_eligible_friends' => false,
+        'recipient_status' => new stdClass(),
+        'is_eligible_for_incentive' => false,
+        'is_qualified_for_incentive' => false,
+        'referral_incentive_status' => 0,
+    ], JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
 if (!str_starts_with($requestPath, '/api/')) {
     http_response_code(404);
     header('Content-Type: text/html; charset=utf-8');
