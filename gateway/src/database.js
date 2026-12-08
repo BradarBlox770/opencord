@@ -63,7 +63,7 @@ function serializeChannel(row, recipients = [], permissionOverwrites = []) {
   };
 }
 
-function serializeGuild(row, membership, channels = [], members = [], roles = [], emojis = [], stickers = [], scheduledEvents = [], stageInstances = [], threads = []) {
+export function serializeGuild(row, membership, channels = [], members = [], roles = [], emojis = [], stickers = [], scheduledEvents = [], stageInstances = [], threads = []) {
   const guildId = String(row.id);
   const defaultRole = {
     id: guildId,
@@ -87,8 +87,59 @@ function serializeGuild(row, membership, channels = [], members = [], roles = []
       return [];
     }
   })();
+  // The current Discord web client hydrates GUILD_CREATE from the nested
+  // "properties" object. Flat guild fields alone are not enough: the client
+  // deliberately throws when properties is null and there is no cached guild.
+  const properties = {
+    id: guildId,
+    name: String(row.name),
+    description: row.description ?? null,
+    icon: row.icon ?? null,
+    splash: row.splash ?? null,
+    banner: row.banner ?? null,
+    home_header: row.home_header ?? null,
+    features,
+    preferred_locale: row.preferred_locale ?? 'en-US',
+    owner_id: String(row.owner_id),
+    application_id: row.application_id == null ? null : String(row.application_id),
+    afk_channel_id: row.afk_channel_id == null ? null : String(row.afk_channel_id),
+    afk_timeout: Number(row.afk_timeout ?? 300),
+    system_channel_id: row.system_channel_id == null ? null : String(row.system_channel_id),
+    verification_level: Number(row.verification_level ?? 0),
+    explicit_content_filter: Number(row.explicit_content_filter ?? 0),
+    default_message_notifications: Number(row.default_message_notifications ?? 0),
+    mfa_level: Number(row.mfa_level ?? 0),
+    vanity_url_code: row.vanity_url_code ?? null,
+    premium_tier: Number(row.premium_tier ?? 0),
+    premium_progress_bar_enabled: Boolean(row.premium_progress_bar_enabled),
+    premium_progress_bar_enabled_user_updated_at: row.premium_progress_bar_enabled_user_updated_at
+      ? new Date(row.premium_progress_bar_enabled_user_updated_at).toISOString() : null,
+    system_channel_flags: Number(row.system_channel_flags ?? 0),
+    discovery_splash: row.discovery_splash ?? null,
+    rules_channel_id: row.rules_channel_id == null ? null : String(row.rules_channel_id),
+    safety_alerts_channel_id: row.safety_alerts_channel_id == null ? null : String(row.safety_alerts_channel_id),
+    public_updates_channel_id: row.public_updates_channel_id == null ? null : String(row.public_updates_channel_id),
+    max_stage_video_channel_users: row.max_stage_video_channel_users == null ? null : Number(row.max_stage_video_channel_users),
+    max_video_channel_users: row.max_video_channel_users == null ? null : Number(row.max_video_channel_users),
+    max_members: row.max_members == null ? null : Number(row.max_members),
+    nsfw_level: Number(row.nsfw_level ?? 0),
+    owner_configured_content_level: row.owner_configured_content_level == null ? null : Number(row.owner_configured_content_level),
+    hub_type: row.hub_type ?? null,
+    latest_onboarding_question_id: row.latest_onboarding_question_id == null ? null : String(row.latest_onboarding_question_id),
+    profile: row.profile ?? parseJson(row.profile_json),
+    guild_theme: row.guild_theme ?? parseJson(row.guild_theme_json),
+    premium_features: row.premium_features ?? parseJson(row.premium_features_json),
+    moderator_reporting: row.moderator_reporting ?? parseJson(row.moderator_reporting_json),
+    guild_space_settings: row.guild_space_settings ?? parseJson(row.guild_space_settings_json),
+    verification_role_id: row.verification_role_id == null ? null : String(row.verification_role_id),
+    game_application_ids: row.game_application_ids ?? parseJson(row.game_application_ids_json),
+    official_message_color: row.official_message_color == null ? null : Number(row.official_message_color),
+    incidents_data: row.incidents_data ?? parseJson(row.incidents_data_json),
+    linked_game_organization: row.linked_game_organization ?? parseJson(row.linked_game_organization_json),
+  };
   return {
     id: guildId,
+    properties,
     name: String(row.name),
     icon: row.icon ?? null,
     owner_id: String(row.owner_id),

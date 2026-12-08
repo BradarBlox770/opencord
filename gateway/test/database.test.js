@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenCordDatabase } from '../src/database.js';
+import { OpenCordDatabase, serializeGuild } from '../src/database.js';
 
 class QueryPool {
   calls = [];
@@ -45,6 +45,22 @@ class QueryPool {
     throw new Error(`Unexpected SQL: ${sql}`);
   }
 }
+
+test('GUILD_CREATE guild serializer includes nested properties required by the web GuildStore', () => {
+  const guild = serializeGuild({
+    id: '200', name: 'Test Guild', owner_id: '100',
+    features_json: '["COMMUNITY"]', created_at: '2026-12-08 12:00:00',
+    verification_level: 2, explicit_content_filter: 1,
+  }, { is_owner: 1, permissions: '8', joined_at: '2026-12-08 12:00:00' });
+
+  assert.equal(guild.id, '200');
+  assert.equal(guild.properties.id, '200');
+  assert.equal(guild.properties.name, 'Test Guild');
+  assert.equal(guild.properties.owner_id, '100');
+  assert.deepEqual(guild.properties.features, ['COMMUNITY']);
+  assert.equal(guild.properties.verification_level, 2);
+  assert.equal(guild.data_mode, 'full');
+});
 
 test('guild discovery includes owned guilds missing a guild_members row', async () => {
   const pool = new QueryPool();
