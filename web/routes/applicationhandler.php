@@ -166,8 +166,47 @@ return static function (router $router): void {
         if ($app->bot_user_id === null) response::notFound();
         global $db;
         $db->table('auth_tokens')->where('user_id', $app->bot_user_id)->delete();
+        $db->table('guild_members')->where('user_id', $app->bot_user_id)->delete();
         $db->table('users')->where('id', $app->bot_user_id)->update(['disabled' => 1]);
         $db->table('applications')->where('id', $app->id)->update(['bot_user_id' => null, 'updated_at' => date('Y-m-d H:i:s')]);
+        http_response_code(204);
+        exit;
+    });
+
+    // Install/remove an application's bot from a guild. The invoking account
+    // must manage that guild and own the application.
+    $router->post('/api/v9/applications/{application_id}/guilds/{guild_id}/install', static function (array $p) use ($ownerApplication): void {
+        $user = authentication::requireUser();
+        $app = $ownerApplication($p['application_id'], $user);
+        if ($app->bot_user_id === null) response::json(['message' => 'Create a bot user before installing it.', 'code' => 50035], 400);
+        global $db;
+        $bot = $db->table('users')->where('id', $app->bot_user_id)->where('bot', 1)->where('disabled', 0)->first();
+        if (!$bot) response::notFound();
+        [, $membership] = \\opencord\\Community::requireMembership($p['guild_id'], $user);
+        \\opencord\\Community::requirePermission($membership, 32);
+        $existing = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $bot->id)->first();
+        if (!$existing) {
+            $db->table('guild_members')->insert([
+                'guild_id' => $p['guild_id'],
+                'user_id' => $bot->id,
+                'is_owner' => 0,
+                'permissions' => '0',
+                'joined_at' => date('Y-m-d H:i:s'),
+            ]);
+            $db->table('guilds')->where('id', $p['guild_id'])->increment('member_count', 1);
+        }
+        response::json(['application_id' => (string)$app->id, 'bot' => ['id' => (string)$bot->id, 'username' => (string)$bot->username], 'guild_id' => (string)$p['guild_id'], 'installed' => true], $existing ? 200 : 201);
+    });
+
+    $router->delete('/api/v9/applications/{application_id}/guilds/{guild_id}/install', static function (array $p) use ($ownerApplication): void {
+        $user = authentication::requireUser();
+        $app = $ownerApplication($p['application_id'], $user);
+        if ($app->bot_user_id === null) response::notFound();
+        [, $membership] = \\opencord\\Community::requireMembership($p['guild_id'], $user);
+        \\opencord\\Community::requirePermission($membership, 32);
+        global $db;
+        $removed = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $app->bot_user_id)->delete();
+        if ($removed) $db->table('guilds')->where('id', $p['guild_id'])->where('member_count', '>', 1)->decrement('member_count', 1);
         http_response_code(204);
         exit;
     });
