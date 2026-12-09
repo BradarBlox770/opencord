@@ -193,7 +193,7 @@ return static function (router $router): void {
                 'permissions' => '0',
                 'joined_at' => date('Y-m-d H:i:s'),
             ]);
-            $db->table('guilds')->where('id', $p['guild_id'])->increment('member_count', 1);
+            $guild = $db->table('guilds')->where('id', $p['guild_id'])->first(); if ($guild) $db->table('guilds')->where('id', $p['guild_id'])->update(['member_count' => (int)$guild->member_count + 1]);
         }
         response::json(['application_id' => (string)$app->id, 'bot' => ['id' => (string)$bot->id, 'username' => (string)$bot->username], 'guild_id' => (string)$p['guild_id'], 'installed' => true], $existing ? 200 : 201);
     });
@@ -206,7 +206,7 @@ return static function (router $router): void {
         \\opencord\\Community::requirePermission($membership, 32);
         global $db;
         $removed = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $app->bot_user_id)->delete();
-        if ($removed) $db->table('guilds')->where('id', $p['guild_id'])->where('member_count', '>', 1)->decrement('member_count', 1);
+        if ($removed) { $guild = $db->table('guilds')->where('id', $p['guild_id'])->first(); if ($guild && (int)$guild->member_count > 1) $db->table('guilds')->where('id', $p['guild_id'])->update(['member_count' => (int)$guild->member_count - 1]); }
         http_response_code(204);
         exit;
     });
