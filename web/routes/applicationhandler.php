@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use opencord\authentication;
+use opencord\Community;
 use opencord\response;
 use opencord\router;
 
@@ -182,8 +183,8 @@ return static function (router $router): void {
         global $db;
         $bot = $db->table('users')->where('id', $app->bot_user_id)->where('bot', 1)->where('disabled', 0)->first();
         if (!$bot) response::notFound();
-        [, $membership] = \\opencord\\Community::requireMembership($p['guild_id'], $user);
-        \\opencord\\Community::requirePermission($membership, 32);
+        [, $membership] = Community::requireMembership($p['guild_id'], $user);
+        Community::requirePermission($membership, 32);
         $existing = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $bot->id)->first();
         if (!$existing) {
             $db->table('guild_members')->insert([
@@ -202,8 +203,8 @@ return static function (router $router): void {
         $user = authentication::requireUser();
         $app = $ownerApplication($p['application_id'], $user);
         if ($app->bot_user_id === null) response::notFound();
-        [, $membership] = \\opencord\\Community::requireMembership($p['guild_id'], $user);
-        \\opencord\\Community::requirePermission($membership, 32);
+        [, $membership] = Community::requireMembership($p['guild_id'], $user);
+        Community::requirePermission($membership, 32);
         global $db;
         $removed = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $app->bot_user_id)->delete();
         if ($removed) { $guild = $db->table('guilds')->where('id', $p['guild_id'])->first(); if ($guild && (int)$guild->member_count > 1) $db->table('guilds')->where('id', $p['guild_id'])->update(['member_count' => (int)$guild->member_count - 1]); }
