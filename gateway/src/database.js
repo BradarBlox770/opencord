@@ -14,7 +14,7 @@ const publicUser = (row) => ({
   pronouns: row.pronouns ?? null,
   premium_type: row.is_nitro ? ({ Classic: 1, Full: 2, Basic: 3 }[row.nitro] ?? 3) : 0,
   premium_since: row.is_nitro && row.nitro_since ? new Date(row.nitro_since).toISOString() : null,
-  bot: false,
+  bot: Boolean(row.bot),
   system: false,
   flags: Number(row.flags ?? 0),
   public_flags: Number(row.public_flags ?? 0),
