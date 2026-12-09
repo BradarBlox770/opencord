@@ -205,7 +205,7 @@ function serializeMessage(row) {
     global_name: row.author_global_name ?? null,
     discriminator: '0',
     avatar: row.author_avatar ?? null,
-    bot: false,
+    bot: Boolean(row.author_bot),
     system: false,
     flags: Number(row.author_flags ?? 0),
     public_flags: Number(row.author_public_flags ?? 0),
@@ -876,7 +876,7 @@ export class OpenCordDatabase {
     const [rows] = await this.pool.query(
       `SELECT m.*, u.username AS author_username, u.global_name AS author_global_name,
               u.avatar AS author_avatar, u.flags AS author_flags,
-              u.public_flags AS author_public_flags, w.name AS webhook_name, w.avatar AS webhook_default_avatar
+              u.public_flags AS author_public_flags, u.bot AS author_bot, w.name AS webhook_name, w.avatar AS webhook_default_avatar
        FROM messages AS m
        INNER JOIN users AS u ON u.id = m.author_id
        LEFT JOIN guild_webhooks AS w ON w.id = m.webhook_id
@@ -915,7 +915,7 @@ export class OpenCordDatabase {
       author_id: String(row.author_id), content: String(row.content ?? ''), pinned: Boolean(row.pinned),
       created_at: row.created_at, edited_at: row.edited_at, author_username: row.author_username,
       author_global_name: row.author_global_name, author_avatar: row.author_avatar,
-      author_flags: row.author_flags, author_public_flags: row.author_public_flags,
+      author_flags: row.author_flags, author_public_flags: row.author_public_flags, author_bot: row.author_bot,
       webhook_id: row.webhook_id == null ? null : String(row.webhook_id), webhook_name: row.webhook_name ?? null,
       webhook_avatar: row.webhook_avatar ?? null, webhook_username: row.webhook_username ?? null,
       mentions: mentionsByMessage.get(String(row.id)) ?? [],
