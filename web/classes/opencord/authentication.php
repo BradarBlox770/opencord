@@ -88,7 +88,7 @@ final class authentication
             'pronouns' => $user->pronouns ?? null,
             'premium_type' => \opencord\UserProfile::premiumType($user),
             'premium_since' => !empty($user->is_nitro) && !empty($user->nitro_since) ? gmdate('Y-m-d\TH:i:s.000\Z', strtotime((string)$user->nitro_since)) : null,
-            'bot' => false,
+            'bot' => (bool)($user->bot ?? false),
             'system' => false,
             'flags' => (int)$user->flags,
             'public_flags' => (int)$user->public_flags,
