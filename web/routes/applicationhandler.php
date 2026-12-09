@@ -185,18 +185,25 @@ return static function (router $router): void {
         if (!$bot) response::notFound();
         [, $membership] = Community::requireMembership($p['guild_id'], $user);
         Community::requirePermission($membership, 32);
+        $body = response::body();
+        $grantedPermissions = filter_var($body['permissions'] ?? '3072', FILTER_VALIDATE_INT);
+        if ($grantedPermissions === false || $grantedPermissions < 0) response::json(['message' => 'Invalid bot permissions.', 'code' => 50035], 400);
+        $availablePermissions = (int)($membership->permissions ?? 0);
+        if (empty($membership->is_owner) && (($grantedPermissions & ~$availablePermissions) !== 0)) {
+            response::json(['message' => 'You cannot grant permissions your account does not have.', 'code' => 50013], 403);
+        }
         $existing = $db->table('guild_members')->where('guild_id', $p['guild_id'])->where('user_id', $bot->id)->first();
         if (!$existing) {
             $db->table('guild_members')->insert([
                 'guild_id' => $p['guild_id'],
                 'user_id' => $bot->id,
                 'is_owner' => 0,
-                'permissions' => '0',
+                'permissions' => (string)$grantedPermissions,
                 'joined_at' => date('Y-m-d H:i:s'),
             ]);
             $guild = $db->table('guilds')->where('id', $p['guild_id'])->first(); if ($guild) $db->table('guilds')->where('id', $p['guild_id'])->update(['member_count' => (int)$guild->member_count + 1]);
         }
-        response::json(['application_id' => (string)$app->id, 'bot' => ['id' => (string)$bot->id, 'username' => (string)$bot->username], 'guild_id' => (string)$p['guild_id'], 'installed' => true], $existing ? 200 : 201);
+        response::json(['application_id' => (string)$app->id, 'bot' => ['id' => (string)$bot->id, 'username' => (string)$bot->username], 'guild_id' => (string)$p['guild_id'], 'installed' => true, 'permissions' => (string)$grantedPermissions], $existing ? 200 : 201);
     });
 
     $router->delete('/api/v9/applications/{application_id}/guilds/{guild_id}/install', static function (array $p) use ($ownerApplication): void {
