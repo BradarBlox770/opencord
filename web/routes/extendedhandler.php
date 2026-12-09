@@ -1501,7 +1501,7 @@ return static function (router $router): void {
         response::json(['id' => (string)$r->id, 'application_id' => (string)$r->application_id, 'guild_id' => (string)$r->guild_id, 'name' => (string)$r->name, 'description' => (string)$r->description, 'options' => $json($r->options_json), 'type' => (int)$r->type, 'default_member_permissions' => $r->default_member_permissions, 'dm_permission' => (bool)$r->dm_permission, 'nsfw' => (bool)$r->nsfw, 'version' => (string)$r->version]);
     });
     $router->post('/api/v9/applications/{application_id}/guilds/{guild_id}/commands', static function (array $p) use ($requireGuildPermission): void {
-        $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); $b = response::body(); $name = (string)($b['name'] ?? ''); $desc = (string)($b['description'] ?? '');
+        $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db; $application = $db->table('applications')->where('id', $p['application_id'])->where('owner_id', $user->id)->first(); if (!$application) response::notFound(); $b = response::body(); $name = (string)($b['name'] ?? ''); $desc = (string)($b['description'] ?? '');
         if (!preg_match('/^[\w-]{1,32}$/u', $name) || mb_strlen($desc) > 100) response::json(['message' => 'Invalid command', 'code' => 50035], 400);
         global $db; $existing = $db->table('guild_application_commands')->where('guild_id', $p['guild_id'])->where('application_id', $p['application_id'])->where('name', $name)->first();
         $values = ['description' => $desc, 'type' => (int)($b['type'] ?? 1), 'options_json' => json_encode($b['options'] ?? []), 'default_member_permissions' => $b['default_member_permissions'] ?? null, 'dm_permission' => !empty($b['dm_permission']) ? 1 : 0, 'nsfw' => !empty($b['nsfw']) ? 1 : 0, 'version' => (string)time()];
@@ -1553,7 +1553,7 @@ return static function (router $router): void {
     });
 
     $router->delete('/api/v9/applications/{application_id}/guilds/{guild_id}/commands/{command_id}', static function (array $p) use ($requireGuildPermission): void {
-        $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db;
+        $user = authentication::requireUser(); $requireGuildPermission($p['guild_id'], $user, 32); global $db; $application = $db->table('applications')->where('id', $p['application_id'])->where('owner_id', $user->id)->first(); if (!$application) response::notFound();
         $db->table('guild_application_commands')->where('id', $p['command_id'])->where('application_id', $p['application_id'])->where('guild_id', $p['guild_id'])->delete(); http_response_code(204); exit;
     });
 };
