@@ -2,6 +2,18 @@
 
 OpenCord is a Discord-compatible private-host project built around the supplied Discord Web client snapshot. The original web client is retained; OpenCord provides the PHP/MariaDB HTTP API and a separate Node.js WebSocket Gateway.
 
+## Why I made this
+literally vibecoded cuz I work on KORVEX duh
+some code is vibecoded while some i made myself
+
+I wanted to make Discord run locally on my phone, so yeah
+
+this is not anywhere near finished. dont think about when its going to be finished.
+I will fix STUFF like SQL injection and xss and other vulns Codex forgot to patch.
+
+this was more of an experience. if you want to use it, Find out How to use it.
+im too lazy to make a guide.
+
 ## Project layout
 
 - `web/`: PHP 8.2 backend, original web client, API routes, database migrations, and media storage.
